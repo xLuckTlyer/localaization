@@ -1,6 +1,6 @@
-# LocalAIzation｜本地化来（游戏与漫画本地化全量工作流）
+# LocaLaization｜本地化来（游戏与漫画本地化全量工作流）
 
-> **LocalAIzation（「本地化来」，`local` + `lai` / `AI`）**是一套经过多款高文本量叙事游戏（Unity / Godot / Ren'Py / 二进制引擎）与漫画项目实战打磨的**本地化 monorepo 共享工作流与工具集**。  
+> **LocaLaization（「本地化来」，`local` + `lai`）**是一套经过多款高文本量叙事游戏（Unity / Godot / Ren'Py / 二进制引擎）与漫画项目实战打磨的**本地化 monorepo 共享工作流与工具集**。  
 > 它将六阶段生产脊柱、AI 辅助翻译与定点试校防跑偏套件、ParaTranz API 安全护栏、引擎避坑手册、发布校验与多项目 worktree 治理沉淀为一套开箱可复用的开源骨架。
 
 > **小白一键上手**：克隆或解压后，用任意支持本地工作区的 AI IDE（如 WorkBuddy、Trae、CodeBuddy、Qoder、Cursor 等，电脑装好 Python 3 即可）打开本目录，直接发送：  
