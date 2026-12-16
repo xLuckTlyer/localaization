@@ -1,0 +1,2 @@
+project,term_id,source_language,source_term,target_language,target_term,type,character_or_context,policy,status,notes
+<ComicSlug>,term001,ja,,zh-Hans,,name,,keep_consistent,draft,

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "event_id": "WEV-YYYYMMDD-source-scope-source-slug-event-slug",
+  "source_scope": "other",
+  "source_id": "SourceName",
+  "source_worktree": "logical-worktree-name",
+  "source_branch": "codex/source-milestone",
+  "evidence_commit": "pending",
+  "event_type": "shared-change",
+  "created_at": "YYYY-MM-DDTHH:MM:SS+08:00",
+  "updated_at": "YYYY-MM-DDTHH:MM:SS+08:00",
+  "status": "proposed",
+  "classification": "untriaged",
+  "summary": "One-sentence safe summary.",
+  "evidence_paths": [
+    "path/to/safe/report.md"
+  ],
+  "affected_scopes": [
+    "game:another-project"
+  ],
+  "proposed_shared_scope": [
+    "02_Localization_Resources/example/"
+  ],
+  "local_adaptation": [
+    "Describe what remains source-specific."
+  ],
+  "known_counterexamples": [],
+  "validation_plan": [
+    "Describe a small reusable validation."
+  ],
+  "target_workflow_milestone": "unassigned",
+  "related_events": [],
+  "integration_commit": "",
+  "task_hint": "optional and non-authoritative",
+  "notes": ""
+}

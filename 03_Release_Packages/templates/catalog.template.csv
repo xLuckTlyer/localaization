@@ -1,0 +1,2 @@
+game,package_name,status,language,game_version,package_date,package_path,sha256,source_url,notes
+<Game Title>,<GameSlug_zh-Hans_patch_YYYY-MM-DD_candidate-1.zip>,candidate,zh-Hans,<game version>,<YYYY-MM-DD>,<relative or absolute path>,<sha256>,<store URL>,<short notes>

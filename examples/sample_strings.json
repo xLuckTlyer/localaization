@@ -1,0 +1,56 @@
+[
+  {
+    "id": 1001,
+    "key": "UI_MENU_CARAVAN_SUPPLIES",
+    "original": "Supplies: {0} days (<color=#C89B3C>{1}</color> rations)",
+    "translation": "补给：{0} 天（<color=#C89B3C>{1}</color> 份口粮）",
+    "stage": 5,
+    "context": "UI / HUD status bar",
+    "file": "ui_release.json"
+  },
+  {
+    "id": 1002,
+    "key": "EVT_DESERT_CROSSING_01",
+    "original": "The ash-wind scours the ridge as your outriders return from the Salt Wastes. \"No water ahead, captain,\" the scout rasps, wiping grit from his goggles.",
+    "translation": "灰风刮过山脊，前哨斥候自盐碱荒原折返。“前方无水，队长，”斥候沙哑道，抹去护目镜上的砂砾。",
+    "stage": 5,
+    "context": "Event / narrative",
+    "file": "events_release.json"
+  },
+  {
+    "id": 1003,
+    "key": "CODEX_GUILD_CHARTER",
+    "original": "Under the Brass Charter, any Caravan Master caught smuggling unlicensed Sunstone forfeits both beast and cargo to the Watch.",
+    "translation": "依《黄铜宪章》，凡商队首领私运无证耀石被缉者，牲畜与货载一并充归守夜卫。",
+    "stage": 5,
+    "context": "Codex / lore",
+    "file": "codex_release.json"
+  },
+  {
+    "id": 2001,
+    "key": "EVT_NEW_BATCH_01",
+    "original": "Before dawn, a courier bearing the seal of the Brass Charter rides into camp.\n\"The Watch demands {0} crates of Sunstone before the bell tolls,\" she warns.",
+    "translation": "Before dawn, a courier bearing the seal of the Brass Charter rides into camp.\n\"The Watch demands {0} crates of Sunstone before the bell tolls,\" she warns.",
+    "stage": 1,
+    "context": "Event / unreviewed draft placeholder",
+    "file": "events_batch_demo.json"
+  },
+  {
+    "id": 2002,
+    "key": "EVT_NEW_BATCH_02",
+    "original": "Pay <color=#D9534F>{0}</color> silver to bribe the outpost captain, or risk crossing the Salt Wastes at dusk.",
+    "translation": "支付<color=#D9534F>{0}</color>银币贿赂哨站队长，或者冒着风险在黄昏穿越盐荒原。",
+    "stage": 1,
+    "context": "Event / choice option",
+    "file": "events_batch_demo.json"
+  },
+  {
+    "id": 2003,
+    "key": "EVT_NEW_BATCH_03",
+    "original": "Your Caravan Master signs the ledger without a word. In these wastes, ink buys more blood than steel.",
+    "translation": "",
+    "stage": 0,
+    "context": "Event / outcome",
+    "file": "events_batch_demo.json"
+  }
+]

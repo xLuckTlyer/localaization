@@ -1,0 +1,53 @@
+{
+  "page": 1,
+  "pageSize": 100,
+  "rowCount": 5,
+  "pageCount": 1,
+  "results": [
+    {
+      "id": 1,
+      "term": "Brass Charter",
+      "translation": "黄铜宪章",
+      "pos": "noun",
+      "variants": [],
+      "note": "帝国商贸律法，正文引用时可视语境加书名号《黄铜宪章》",
+      "caseSensitive": true
+    },
+    {
+      "id": 2,
+      "term": "Sunstone",
+      "translation": "耀石",
+      "pos": "noun",
+      "variants": ["Sunstones"],
+      "note": "高价值发光矿石（专有货品）",
+      "caseSensitive": true
+    },
+    {
+      "id": 3,
+      "term": "Salt Wastes",
+      "translation": "盐碱荒原",
+      "pos": "noun",
+      "variants": ["the Salt Wastes"],
+      "note": "地名，固定译法",
+      "caseSensitive": true
+    },
+    {
+      "id": 4,
+      "term": "Caravan Master",
+      "translation": "商队首领",
+      "pos": "noun",
+      "variants": ["Caravan Masters"],
+      "note": "主角/商队领袖头衔",
+      "caseSensitive": true
+    },
+    {
+      "id": 5,
+      "term": "Watch (Guard)",
+      "translation": "守夜卫",
+      "pos": "noun",
+      "variants": [],
+      "note": "城防治安机构；括号仅为注释，不匹配普通动词 watch",
+      "caseSensitive": true
+    }
+  ]
+}

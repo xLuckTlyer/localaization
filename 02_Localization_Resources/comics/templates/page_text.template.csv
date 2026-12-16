@@ -1,0 +1,2 @@
+project,chapter,page,block_id,order_index,block_type,speaker,source_language,ocr_engine,ocr_confidence,source_text_raw,source_text_reviewed,target_language,translation,proofread_text,status,notes
+<ComicSlug>,ch001,p001,ch001_p001_b001,1,dialogue,,ja,,,"","","zh-Hans","","",ocr_raw,
