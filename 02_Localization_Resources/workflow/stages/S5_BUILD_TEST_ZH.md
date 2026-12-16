@@ -50,6 +50,7 @@
 
 - `Test-ReleasePackage.ps1`：包校验。
 - `New-ReleasePackage.ps1`：包体生成。
+- `tools/renpy/rpy_patch_gate.py --stage stage\game --fail-on-error`：打包前扫描 Ren'Py 全树的重复 old、格式损坏和编译残留；传 `--positions` 与 `--decisions` 检查共用键两端（规则 §18）。
 - `tools/renpy/font_coverage_gate.py`：Ren'Py 字体覆盖闸门（步骤 3 必跑项）。
 - `tools/renpy/font_supplement.py`：Ren'Py 字体自动补字（缺口处置用，优先级见规则文档 §14）。
 - `tools/renpy/build_bilingual_tl.py`：Ren'Py tl 双语镜像树生成器（步骤 4 校对辅助）。

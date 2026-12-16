@@ -80,13 +80,17 @@
 | prepare_fonts.py | `…/tools/godot/prepare_fonts.py` | 从 TTC 字源导出可注入 Godot 的等宽 CJK 子集：取面→子集化（GB2312+ASCII+CJK 标点+全角+符号）→可变轴静态实例化→保留 name 表 | `python …\prepare_fonts.py --source <NotoSansMonoCJK-VF.ttc> --out .\local\fonts\subset.ttf` | fontTools；SC_FACE_INDEX 随字源重定；字源须可再分发许可（OFL 等） |
 | check_font_coverage.py | `…/tools/godot/check_font_coverage.py` | 终版文本码点 vs 子集字体 cmap 覆盖复核：直读包内 .fontdata data 属性取 cmap，三源（翻译表/ink/硬编码修订）比对，控制符白名单单列 | `python …\check_font_coverage.py --tree .\local\build_zh\tree --ink .\local\build_zh\X.ink.json --ttf .\local\fonts\subset.ttf --report .\report.json` | fontTools；默认字体名/路径为 SampleGodot47 布局，显式传参覆盖 |
 
-### Ren'Py 工具族（Ren'Py 项目 S2/S5,2026-10-23 自 SampleRenPy 回流）
+### Ren'Py 工具族（Ren'Py 项目 S2/S4/S5,2026-10-23 自 SampleRenPy 回流）
 
 | 轮子 | 路径 | 功能 | 入口示例 | 前置 |
 |---|---|---|---|---|
 | font_coverage_gate.py | `…/tools/renpy/font_coverage_gate.py` | 构建期字体覆盖闸门:stage 最终用字 × 随包字体 cmap 比对,缺口即构建失败;缺字清单可反向抓术语误译 | `python …\font_coverage_gate.py --stage <stage\game> --fonts a.ttf b.otf --report gap.json [--fail-on-gap]` | fontTools;随包字体清单逐项目重列 |
 | font_supplement.py | `…/tools/renpy/font_supplement.py` | 字体自动补字:字源抽取注入(cmap/glyf 级合并,幂等)或 `--bitmap-json` 部件拼装位图注入;处置优先级=换译>同风格抽取>部件拼装≫算法光栅化(禁用) | `python …\font_supplement.py --target t.ttf --source src.ttf --chars-file missing.json --out out.ttf` | fontTools;可变字源按目标 usWeightClass 固定实例;像素字模 12×12 为 Fusion Pixel 规格须重定 |
 | build_bilingual_tl.py | `…/tools/renpy/build_bilingual_tl.py` | tl 双语镜像树生成器:tl/chinese→tl/bilingual(new=中文+弱化英文行),配合 `Language("bilingual")` 第三按钮零运行时 hack 实现游戏内双语对照;幂等两跑逐字节一致 | `python …\build_bilingual_tl.py --tl-dir <stage\game\tl> --source chinese --target bilingual --ui-files screens.rpy,common.rpy,options.rpy` | Python 3;UI 文件生成纯中文块防回落;源码替换(codex)类字符串不经 tl 机制不覆盖 |
+| rpy_embedded_scan.py | `…/tools/renpy/rpy_embedded_scan.py` | S2 嵌入式代码提取、TL 覆盖与绿皮双端审计 | `python …\rpy_embedded_scan.py --game-dir game --out-positions positions.json --out-pz pz.json` | 标准库；默认不送译风险键 |
+| rpy_source_patcher.py | `…/tools/renpy/rpy_source_patcher.py` | S4 构造与变量限定、成对回填 | `python …\rpy_source_patcher.py --game-dir game --positions positions.json --translations pz.json --decisions decisions.json` | 标准库；默认预演，应用须隔离输出 |
+| rpy_patch_gate.py | `…/tools/renpy/rpy_patch_gate.py` | S5 跨文件重复键、文本格式、源码卫生与共用键一致性 | `python …\rpy_patch_gate.py --stage stage\game --positions positions.json --decisions decisions.json --fail-on-error` | 标准库；传两表核对 MUST_PAIR |
+| test_renpy_tools.py | `…/tools/renpy/test_renpy_tools.py` | 嵌入式提取、回填、全树闸门离线回归 | `python …\test_renpy_tools.py -v` | 标准库；临时目录合成样例 |
 
 校准项与完整证据见 `tools/renpy/README.md`。
 
@@ -130,3 +134,4 @@
 - 2026-10-22:SampleUnity2022 经验回流——S5/S6 新增共享轮子 `capture_window.py`(PrintWindow 直抓窗口,冒烟目视不抢前台);「项目专用适配器」新增 SampleUnity2022 Unity Addressables StringTable 四件套(extract_tables/make_batches/qa_lint/writeback_bundle,实体在 `codex/sample-unity-2022` 分支);规则文档 `references/UNITY_LOCALIZATION_RULES_ZH.md` 增 §6.3 子 Agent 配额 429 角色切换恢复、§7 legacy Font + Addressables bundle 直替路线(原 §7/§8 顺延为 §8/§9)。
 - 2026-10-23:SampleRenPy 经验回流——新增「Ren'Py 工具族」3 行(`tools/renpy/`,自 `codex/sample-renpy` 分支晋升):`font_coverage_gate.py`(构建期字体覆盖闸门)、`font_supplement.py`(字体自动补字,处置优先级=换译>同风格抽取>部件拼装≫算法光栅化)、`build_bilingual_tl.py`(tl 双语镜像树生成器);校准项见 `tools/renpy/README.md`;规则文档 `references/RENPY_LOCALIZATION_RULES_ZH.md` 增 §14 构建期字体闸门与自动补字、§15 游戏内双语对照模式,§10 补指针;S5 步骤 3 补 Ren'Py 字体闸门必跑项、步骤 4 补双语对照校对辅助。
 - 2026-10-26：长路径治理常态化——`local_asset_governance.py` 的遍历/stat/SHA-256/inventory 输出改用 Windows extended-length path（`\\?\`，UNC 为 `\\?\UNC\`，幂等；非 Windows 不变），>260 的本地树可只读盘点，reparse point 与根逃逸拒绝语义保留（遍历命中 reparse 报 root 相对路径）；新增只读 `path-budget --project [--budget 240] [--max-path 260] [--limit 50]`（复用 `preflight(read)` 与 `inventory_manifest` 排除，超限只报告不失败，`limit` 仅截断样例），并新增全局 `--registry <path>` 以隔离临时 fixture；配套回归见 `tests/Test-LocalAssetGovernance.ps1`（`%TEMP%` 合成 >300 字符深树，.NET `\\?\` 创建/清理）。
+- 2026-12-16：Ren'Py 工具族新增嵌入式扫描、失败闭合源码回填、全树静态闸门及离线单测；挂载 S2/S4/S5，规则见 `references/RENPY_LOCALIZATION_RULES_ZH.md` §16–18。

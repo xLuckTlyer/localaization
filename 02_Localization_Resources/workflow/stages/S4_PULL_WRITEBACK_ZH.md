@@ -64,6 +64,7 @@ S4 验证报告是 `../RELEASE_GATE_CONTRACT.md` 门禁记录的输入之一：�
 调用共享脚本前先查 `../TOOLS_REGISTRY.md`。本阶段条目：
 
 - `Invoke-Paratranz.ps1`：拉取（Project / Files / StringsAll / Artifacts / DownloadArtifact）。
+- `tools/renpy/rpy_source_patcher.py`：Ren'Py 源码回填先预演，核对裁决表、变量和比较点；失败即拦截，应用须指定独立输出目录（规则 §17）。
 
 ## 相关专项文档
 

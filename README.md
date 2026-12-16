@@ -23,7 +23,7 @@
 | 根级合同与模板 | Agent 入口、数据与 Git 边界、新项目建档模板、生命周期词汇表 | `AGENTS.md`、`LOCALIZATION_POLICY.md`、`PROJECT_ONBOARDING_TEMPLATE.md` |
 | `02_Localization_Resources/workflow/` | 六阶段生产脊柱（S1–S6）、控制面脚本、自治/成本/worktree/发布/经验协议、轮子登记库与离线单测 | `02_Localization_Resources/workflow/README.md`、`LOCALIZATION_WORKFLOW_USER_GUIDE_ZH.md`、`TOOLS_REGISTRY.md` |
 | `…/workflow/references/` | **实战避坑手册**：Unity（TMP 字体注入/UnityPy/零本体打包/MT 门禁）、Godot（PCK/ink/GDC/字节码）、Ren'Py（字体闸门/自动补字/双语镜像）、AI 翻译与试点方法论、协作个案 | `UNITY_LOCALIZATION_RULES_ZH.md`、`GODOT_LOCALIZATION_RULES_ZH.md`、`RENPY_LOCALIZATION_RULES_ZH.md`、`AI_MT_PIPELINE_ZH.md` |
-| `…/workflow/tools/` | **跨项目工具族**：通用 AI/MT 与离线网页协作工作台（`mt/`）、Godot 工具族（17 件）、Ren'Py 工具族（3 件）、长路径本地资产治理（`local_asset_governance.py`）、后台窗口无打扰抓图（`capture_window.py`） | `TOOLS_REGISTRY.md`、`tools/mt/README.md`、`tools/godot/README.md`、`tools/renpy/README.md` |
+| `…/workflow/tools/` | **跨项目工具族**：通用 AI/MT 与离线网页协作工作台（`mt/`）、Godot 工具族（17 件）、Ren'Py 工具族（6 件工具及离线单测，含嵌入式提取、绿皮键回填与打包闸门）、长路径本地资产治理（`local_asset_governance.py`）、后台窗口无打扰抓图（`capture_window.py`） | `TOOLS_REGISTRY.md`、`tools/mt/README.md`、`tools/godot/README.md`、`tools/renpy/README.md` |
 | `02_Localization_Resources/paratranz/` | ParaTranz 通用 API 工具箱（17 个读/写 action，含 `UpdateFileTranslation`、干跑护栏与写前预检）、操作清单、API 速查与离线单测 | `02_Localization_Resources/paratranz/tools/README.md`、`docs/PARATRANZ_OPERATION_CHECKLIST.md` |
 | `02_Localization_Resources/release/` | 发布补丁包构建、结构校验、SHA-256 生成、Steam 商店信息抓取与离线单测 | `02_Localization_Resources/release/README.md` |
 | `02_Localization_Resources/git/` | 提交前密钥安全扫描、worktree 上下文校验 | `02_Localization_Resources/git/README.md` |
@@ -50,6 +50,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\02_Localization_Resources\
 # 发布打包校验工具单测
 powershell -NoProfile -ExecutionPolicy Bypass -File .\02_Localization_Resources\release\tests\Test-ReleaseTools.ps1
 
+# Ren'Py 嵌入式文案与绿皮键离线单测
+python .\02_Localization_Resources\workflow\tools\renpy\test_renpy_tools.py -v
 # AI/MT 协作套件离线单测
 python .\02_Localization_Resources\workflow\tools\mt\test_mt_tools.py
 ```
