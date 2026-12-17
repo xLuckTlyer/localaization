@@ -28,7 +28,6 @@
 | 抽样、术语、翻译、试校或 QA | [S3](skills/s3-ai-translate-and-qa.md) |
 | ParaTranz 公告、拉取、更新与回填 | [S3–S4](skills/s3-s4-paratranz-sync.md) |
 | 字体、实机截图、补丁与更新 | [S5–S6](skills/s5-s6-font-test-release.md) |
-| 漫画授权、OCR、嵌字或交付 | [漫画](knowledge/comics-localization.md) |
 | 同时维护至少两个项目，需要隔离工作目录 | [多项目工作区](skills/multi-project-workspace.md) |
 
 先查[通用工具](tools/INDEX.md)，需要时才查[排雷卡](knowledge/README.md)。新项目用[建档模板](templates/PROJECT_ONBOARDING_TEMPLATE.md)。收尾记录目标版本、真实验证结果、未决项和下一步；不能把静态检查写成实机通过。

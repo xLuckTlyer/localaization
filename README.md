@@ -4,7 +4,7 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B%20%E9%9B%B6%E7%AC%AC%E4%B8%89%E6%96%B9%E4%BE%9D%E8%B5%96-green.svg)](tools/mt/README.md)
 [![Workflow](https://img.shields.io/badge/Workflow-Agent--First%20%E5%85%AD%E9%98%B6%E6%AE%B5-orange.svg)](AGENTS.md)
 
-**一套面向 AI Agent 与本地化实践者的游戏 / 漫画本地化工作流**：覆盖从“拿到游戏不知道文本在哪”到“防跑偏 AI 翻译试校、字体补全、实机测试与可回滚补丁发布”的完整闭环。
+**一套面向 AI Agent 与本地化实践者的游戏本地化工作流**：覆盖从“拿到游戏不知道文本在哪”到“防跑偏 AI 翻译试校、字体补全、实机测试与可回滚补丁发布”的完整闭环。
 
 ---
 
@@ -23,10 +23,10 @@
 | 模块 | 路径 | 解决什么问题 |
 |---|---|---|
 | **Agent 总路由与六阶段行动卡** | [AGENTS.md](AGENTS.md) · `skills/` | 极薄入口按场景按需加载，避免把无关规则塞爆上下文；内置单项目默认与多项目升档方案 |
-| **实战引擎排雷知识库** | [knowledge/README.md](knowledge/README.md) | 按「适用条件 → 已知死路 → 造轮子做法 → 通关断言」沉淀 Unity、Godot 4、Ren'Py、AI 试校与漫画避坑经验 |
+| **实战引擎排雷知识库** | [knowledge/README.md](knowledge/README.md) | 按「适用条件 → 已知死路 → 造轮子做法 → 通关断言」沉淀 Unity、Godot 4、Ren'Py 与 AI 试校避坑经验 |
 | **零依赖通用工具底座** | [tools/INDEX.md](tools/INDEX.md) | AI 翻译与盲测 QA 套件（`mt/` v1.4）、离线网页工作台、ParaTranz 安全读写壳（强制 `-DryRun` 预演）、后台无打扰抓图、发布打包校验 |
 | **单游戏绿皮参考范例** | [recipes/README.md](recipes/README.md) | Godot 4 + Ink 与 Ren'Py 嵌入式文案/双语镜像/字体补字的完整参考脚本，供 AI 抄思路重写（严禁直接裸跑） |
-| **建档与交付模板 / 样例** | `templates/` · `examples/` | 项目建档、漫画 CSV、发布公告与补丁说明模板，以及 5 分钟离线可跑通的虚构样例 |
+| **建档与交付模板 / 样例** | `templates/` · `examples/` | 项目建档、发布公告、反馈清单与补丁说明模板，以及 5 分钟离线可跑通的虚构样例 |
 
 ---
 
@@ -77,7 +77,6 @@ S1 接入盘点 ─▶ S2 提取与回填校验 ─▶ S3 协作翻译 / AI 试�
 | 用 AI 批量翻译或试校，管住术语、角色口吻、标签与换行 | [S3 AI 翻译与质检](skills/s3-ai-translate-and-qa.md) · [防漂移排错卡](knowledge/ai-mt-anti-drift.md) |
 | 从 ParaTranz 拉公告/词条，或经预演后安全回写译文 | [S3–S4 ParaTranz 同步](skills/s3-s4-paratranz-sync.md) |
 | 排查缺字、后台抓图冒烟、打可回滚补丁包与适配游戏更新 | [S5–S6 实机与发布](skills/s5-s6-font-test-release.md) |
-| 漫画本地化（授权边界、OCR、清字嵌字与交付核验） | [漫画排雷卡](knowledge/comics-localization.md) |
 | **进阶**：同时维护 ≥2 个项目，需要独立分支与素材目录隔离 | [多项目工作区升档](skills/multi-project-workspace.md) |
 
 ---
@@ -89,10 +88,10 @@ localaization/
 ├── AGENTS.md                 # AI 极薄总路由（六阶段骨架 + 四条红线 + 按场景触发）
 ├── LOCALIZATION_POLICY.md    # 数据、凭据与版权分发边界
 ├── skills/                   # 按场景按需加载的 5 张行动卡（含多项目升档）
-├── knowledge/                # Unity / Godot 4 / Ren'Py / AI MT / 漫画排雷知识卡
+├── knowledge/                # Unity / Godot 4 / Ren'Py / AI MT 排雷知识卡
 ├── tools/                    # 零依赖通用工具（mt v1.4、paratranz、release、git、capture_window）
 ├── recipes/                  # Godot 4 + Ink / Ren'Py 单游戏参考范例（抄思路用）
-├── templates/                # 新项目建档、漫画 CSV 与发布说明模板
+├── templates/                # 新项目建档与发布说明模板
 ├── examples/                 # 5 分钟离线跑通的虚构样例
 └── tests/                    # 仓库链接、体量与安全卫生自动守卫测试
 ```
@@ -117,4 +116,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release\tests\Test-R
 
 欢迎通过 Issue 或 PR 补充更多引擎的实战排雷卡（Unity IL2CPP、Unreal、RPG Maker 等）、修复工具边界或改进提示流。提交前请确认通过上方离线自测，且不含任何商业游戏素材、未授权字体或真实凭据。
 
-本仓原创文档、脚本与虚构样例采用 **[MIT License](LICENSE)** 开源；第三方商业游戏、漫画、字体、插件及译文的使用与分发遵循各自授权，详见 [数据与隐私边界](LOCALIZATION_POLICY.md)。
+本仓原创文档、脚本与虚构样例采用 **[MIT License](LICENSE)** 开源；第三方商业游戏、字体、插件及译文的使用与分发遵循各自授权，详见 [数据与隐私边界](LOCALIZATION_POLICY.md)。

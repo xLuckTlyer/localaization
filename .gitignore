@@ -25,10 +25,6 @@ paratranz_export/
 paratranz_exports/
 strings_all.json
 strings_page_*.json
-source_pages/
-source_scans/
-ocr/
-lettering_work/
 fonts/
 .godot/
 build/
@@ -51,8 +47,6 @@ test_installs/
 *.rar
 *.tar
 *.tar.gz
-*.cbz
-*.cbr
 *.pdf
 *.png
 *.jpg
