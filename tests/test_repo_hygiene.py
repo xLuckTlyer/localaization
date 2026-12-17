@@ -1,5 +1,6 @@
 """Run from a Git checkout: python tests/test_repo_hygiene.py."""
 import ast
+import os
 import py_compile
 import re
 import subprocess
@@ -10,17 +11,6 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 BLACKLIST = (
-    "Highrook",
-    "Roadwarden",
-    "Athanasy",
-    "Grimshire",
-    "Vagrus",
-    "Bubble_Plague_Doctor",
-    "Framework Zero",
-    "Dice Tribes",
-    "Die for the Lich",
-    "Head will roll",
-    "DFTL",
     "SampleComic",
     "tool_museum",
     "B-to-A",
@@ -31,8 +21,6 @@ BLACKLIST = (
     "02_Localization_Resources",
     "00_AI_HANDOFF",
     "03_Release_Packages",
-    "D:\\WorkWork",
-    "D:/WorkWork",
     "C:\\Users\\",
 )
 KEY = re.compile(r"sk-[a-z0-9_-]{16,}", re.I)
@@ -72,7 +60,16 @@ class RepoHygiene(unittest.TestCase):
         cls.docs = [p for p in cls.sources if p.suffix.lower() == '.md']
 
     def test_privacy(self):
-        forbidden = re.compile('|'.join(map(re.escape, BLACKLIST)), re.I)
+        extra = [x.strip() for x in os.environ.get('HYGIENE_EXTRA_BLACKLIST', '').split(',') if x.strip()]
+        extra_file = os.environ.get('HYGIENE_EXTRA_BLACKLIST_FILE', '').strip()
+        if extra_file:
+            extra.extend(
+                line.strip()
+                for line in Path(extra_file).read_text(encoding='utf-8-sig').splitlines()
+                if line.strip() and not line.strip().startswith('#')
+            )
+        terms = tuple(dict.fromkeys((*BLACKLIST, *extra)))
+        forbidden = re.compile('|'.join(map(re.escape, terms)), re.I)
         exempt = blacklist_lines()
         this_file = Path(__file__).resolve()
         for path in self.tracked:

@@ -1,44 +1,120 @@
 # LocaLaization｜本地化来
 
-把一个游戏从「不知道文字在哪」做成能安装、能卸载、能随版本更新的本地化补丁。你提供合法取得的本地副本、目标语言和验收要求，AI Agent 按当前阶段选工具；术语争议、授权和发布由人决定。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B%20%E9%9B%B6%E7%AC%AC%E4%B8%89%E6%96%B9%E4%BE%9D%E8%B5%96-green.svg)](tools/mt/README.md)
+[![Workflow](https://img.shields.io/badge/Workflow-Agent--First%20%E5%85%AD%E9%98%B6%E6%AE%B5-orange.svg)](AGENTS.md)
 
-## 第一次用，复制给 AI
+**一套面向 AI Agent 与本地化实践者的游戏 / 漫画本地化工作流**：覆盖从“拿到游戏不知道文本在哪”到“防跑偏 AI 翻译试校、字体补全、实机测试与可回滚补丁发布”的完整闭环。
 
-在能读写本地文件的 AI 编辑器里打开本仓库，发送：
+---
 
-> 请先读 AGENTS.md。我想把一款游戏翻译成中文。请告诉我还缺哪些信息，只读检查我指定的副本，给出引擎证据、文本和字体位置，以及用一条文本验证提取与回填的办法。先离线操作，不要改安装目录。
+## 为什么做这个仓库？
 
-可以先准备游戏版本、平台、目标语言和一个看得到原文的画面。不要把密钥、游戏整包或未获授权的文本发到聊天里。
+做游戏本地化时，最容易踩的三个痛点：
 
-## 五分钟离线体验
+1. **每个游戏结构都不同，万能解包器不存在**：与其强行套用脆弱的通用脚本，不如给 AI 提供经过实战验证的**引擎排雷卡**和**单游戏参考范例**，让它为眼前这款游戏现场写出带回环自测（roundtrip）的专属提取/回填脚本。
+2. **AI 翻译容易漂移、吞标签、看题改考纲**：靠口头提示词管不住长会话下的模型跑偏。本仓内置零第三方依赖的 **AI 翻译与试校套件（v1.4）**，用确定性脚本锁死公告优先、隐性专名与声线预扫、两阶段盲测、动态术语分级、API 滚动锁表与同口径 QA。
+3. **新手怕重、老手停不下来**：克隆即用，默认围绕**单款游戏**零负担跑完六阶段；等你同时开第 2、3 个坑时，再按需切入**多项目 `worktree` 隔离工作区**，共用同一套工具与经验，不把新手一进门劝退。
 
-安装 Python 3（建议 3.11 或更新），在仓库根目录打开 PowerShell。下面使用虚构样例，无需账号、网络或游戏：
+---
+
+## 核心模块一览
+
+| 模块 | 路径 | 解决什么问题 |
+|---|---|---|
+| **Agent 总路由与六阶段行动卡** | [AGENTS.md](AGENTS.md) · `skills/` | 极薄入口按场景按需加载，避免把无关规则塞爆上下文；内置单项目默认与多项目升档方案 |
+| **实战引擎排雷知识库** | [knowledge/README.md](knowledge/README.md) | 按「适用条件 → 已知死路 → 造轮子做法 → 通关断言」沉淀 Unity、Godot 4、Ren'Py、AI 试校与漫画避坑经验 |
+| **零依赖通用工具底座** | [tools/INDEX.md](tools/INDEX.md) | AI 翻译与盲测 QA 套件（`mt/` v1.4）、离线网页工作台、ParaTranz 安全读写壳（强制 `-DryRun` 预演）、后台无打扰抓图、发布打包校验 |
+| **单游戏绿皮参考范例** | [recipes/README.md](recipes/README.md) | Godot 4 + Ink 与 Ren'Py 嵌入式文案/双语镜像/字体补字的完整参考脚本，供 AI 抄思路重写（严禁直接裸跑） |
+| **建档与交付模板 / 样例** | `templates/` · `examples/` | 项目建档、漫画 CSV、发布公告与补丁说明模板，以及 5 分钟离线可跑通的虚构样例 |
+
+---
+
+## 快速开始
+
+### 方式 A：接上 AI 编辑器直接开工（推荐）
+
+**环境准备**：Python 3.10+（仅标准库即可运行主产线）；Windows PowerShell 5.1（ParaTranz 真实文件上传需 PowerShell 7+ `pwsh`）。
 
 ```powershell
+git clone https://github.com/xLuckTlyer/localaization.git
+```
+
+用任意支持读写本地文件的 AI 编辑器（Cursor、Trae、Antigravity、Claude Code、Codex 等）打开本目录，直接发送：
+
+> 请先读根目录的 `AGENTS.md`。我想把一款游戏本地化为中文。请告诉我还缺哪些信息，先只读检查我指定的游戏副本，给出引擎证据、文本和字体位置，以及用一条文本验证提取与回填的方案。先离线操作，不要修改原安装目录。
+
+> **安全提醒**：ParaTranz 令牌或模型 API Key **只通过本机环境变量传入**（如 `PARATRANZ_TOKEN`），切勿粘贴到聊天框或写入仓库文件。
+
+### 方式 B：5 分钟离线体验 AI 翻译与 QA 套件（无需游戏、账号或联网）
+
+使用自带虚构样例，在仓库根目录打开 PowerShell 运行：
+
+```powershell
+# 1. 只读盘点快照（各文件 × 阶段条数、换行丢失、直引号与英文照搬情况）
 python .\tools\mt\inspect_pz_snapshot.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json
+
+# 2. 从已校成品抽样，生成“风格指南提炼包”与 .meta.json 盲测清单
 python .\tools\mt\extract_style_samples.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --out .\work_demo\style_extract_prompt.md
+
+# 3. 锁定风格指南后切批，自动动态注入命中术语与约束
 python .\tools\mt\build_web_packs.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --style-guide .\examples\sample_style_guide.md --out-dir .\work_demo\packs
 ```
 
-1. 看终端中哪些文件已校、哪些还在等待翻译，留意换行和标点异常。
-2. 打开 `work_demo/style_extract_prompt.md`，对照[示例指南](examples/sample_style_guide.md)看如何归纳文风。
-3. 打开 `work_demo/packs/` 里的提示词，查看本批词条、术语和约束。到这里仅完成切包，没有调用模型或写入平台。
+完成后可双击打开离线工作台 [tools/mt/web_workbench.html](tools/mt/web_workbench.html) 载入 `work_demo\packs\pack_001.json` 体验免联网搬运与实时校验；完整五步流（含公告抓取、预扫声线、API 滚动锁表与同口径 QA）见 [S3 行动卡](skills/s3-ai-translate-and-qa.md) 与 [MT 工具说明](tools/mt/README.md)。
 
-实际项目要先用自己的已校样本锁定指南。接着按[翻译与质检卡](skills/s3-ai-translate-and-qa.md)使用离线工作台或已获准的 API，比较前后译文。
+---
 
-## 从哪里继续
+## 六阶段工作流与按需入口
 
-| 手头的目标 | 入口 |
+```text
+S1 接入盘点 ─▶ S2 提取与回填校验 ─▶ S3 协作翻译 / AI 试校 ─▶ S4 拉取导回 ─▶ S5 字体与实机冒烟 ─▶ S6 打包与版本差异维护
+```
+
+| 你现在手头的目标 | 直接打开 |
 |---|---|
-| 找出游戏文本、保留变量和标签、验证写回 | [接入与提取](skills/s1-s2-inspect-and-extract.md) · [引擎排雷卡](knowledge/README.md) |
-| 让多人协作的译文保持同一套术语、声线和格式 | [AI 试校](skills/s3-ai-translate-and-qa.md) · [ParaTranz 同步](skills/s3-s4-paratranz-sync.md) |
-| 查缺字和截断、做可回滚补丁、适配更新 | [实机与发布](skills/s5-s6-font-test-release.md) |
-| 处理漫画的授权、识字、嵌字和复核 | [漫画排雷卡](knowledge/comics-localization.md) |
+| 找游戏文本与字体、给新游戏写提取/回填脚本并做 roundtrip 自测 | [S1–S2 接入与提取](skills/s1-s2-inspect-and-extract.md) · [引擎排雷卡](knowledge/README.md) |
+| 用 AI 批量翻译或试校，管住术语、角色口吻、标签与换行 | [S3 AI 翻译与质检](skills/s3-ai-translate-and-qa.md) · [防漂移排错卡](knowledge/ai-mt-anti-drift.md) |
+| 从 ParaTranz 拉公告/词条，或经预演后安全回写译文 | [S3–S4 ParaTranz 同步](skills/s3-s4-paratranz-sync.md) |
+| 排查缺字、后台抓图冒烟、打可回滚补丁包与适配游戏更新 | [S5–S6 实机与发布](skills/s5-s6-font-test-release.md) |
+| 漫画本地化（授权边界、OCR、清字嵌字与交付核验） | [漫画排雷卡](knowledge/comics-localization.md) |
+| **进阶**：同时维护 ≥2 个项目，需要独立分支与素材目录隔离 | [多项目工作区升档](skills/multi-project-workspace.md) |
 
-[工具索引](tools/INDEX.md)只列通用工具。遇到游戏特有格式，可让 AI 参考[范例](recipes/README.md)编写小脚本，在副本上验证后再用。
+---
 
-一个项目直接用[建档模板](templates/PROJECT_ONBOARDING_TEMPLATE.md)。同时维护两个以上项目时，再按[多项目工作区](skills/multi-project-workspace.md)隔离分支和素材，共用一份工具。
+## 仓库结构
 
-## 许可
+```text
+localaization/
+├── AGENTS.md                 # AI 极薄总路由（六阶段骨架 + 四条红线 + 按场景触发）
+├── LOCALIZATION_POLICY.md    # 数据、凭据与版权分发边界
+├── skills/                   # 按场景按需加载的 5 张行动卡（含多项目升档）
+├── knowledge/                # Unity / Godot 4 / Ren'Py / AI MT / 漫画排雷知识卡
+├── tools/                    # 零依赖通用工具（mt v1.4、paratranz、release、git、capture_window）
+├── recipes/                  # Godot 4 + Ink / Ren'Py 单游戏参考范例（抄思路用）
+├── templates/                # 新项目建档、漫画 CSV 与发布说明模板
+├── examples/                 # 5 分钟离线跑通的虚构样例
+└── tests/                    # 仓库链接、体量与安全卫生自动守卫测试
+```
 
-[MIT](LICENSE) 适用于本仓原创文档、脚本和虚构样例。第三方游戏、漫画、字体、插件及译文的使用与分发另看各自授权；见[数据边界](LOCALIZATION_POLICY.md)。
+---
+
+## 本地离线自测
+
+修改脚本或提 PR 前，可在仓库根目录一次性跑完所有离线单测（无需网络与密钥）：
+
+```powershell
+python .\tests\test_repo_hygiene.py
+python .\tools\mt\test_mt_tools.py
+python .\recipes\renpy-embedded-sample\test_renpy_tools.py -v
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\paratranz\tests\Test-ParatranzTool.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release\tests\Test-ReleaseTools.ps1
+```
+
+---
+
+## 参与贡献与开源许可
+
+欢迎通过 Issue 或 PR 补充更多引擎的实战排雷卡（Unity IL2CPP、Unreal、RPG Maker 等）、修复工具边界或改进提示流。提交前请确认通过上方离线自测，且不含任何商业游戏素材、未授权字体或真实凭据。
+
+本仓原创文档、脚本与虚构样例采用 **[MIT License](LICENSE)** 开源；第三方商业游戏、漫画、字体、插件及译文的使用与分发遵循各自授权，详见 [数据与隐私边界](LOCALIZATION_POLICY.md)。

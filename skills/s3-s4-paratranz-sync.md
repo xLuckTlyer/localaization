@@ -8,7 +8,7 @@
 
 准备当前版本的原文清单、稳定键、文件路径、占位符与回填规则。确认目标语言、项目 ID、哪些状态允许用于构建，以及谁负责确认线上写入。令牌只通过本机环境变量 `PARATRANZ_TOKEN` 提供。
 
-在仓库根目录使用 PowerShell 7。先查项目和文件，再查看公告、术语和一小页词条。以下命令只读远端，原始内容保存在独立的本地缓存中。
+在仓库根目录打开 PowerShell（只读拉取与 `-DryRun` 预演兼容 Windows PowerShell 5.1；真实上传/更新文件、导入术语和上传图片需 PowerShell 7+ `pwsh`）。先查项目和文件，再查看公告、术语和一小页词条。以下命令只读远端，原始内容保存在独立的本地缓存中。
 
 ```powershell
 $tool = './tools/paratranz/tools/Invoke-Paratranz.ps1'
