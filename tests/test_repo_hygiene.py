@@ -1,0 +1,129 @@
+"""Run from a Git checkout: python tests/test_repo_hygiene.py."""
+import ast
+import py_compile
+import re
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import unquote
+
+ROOT = Path(__file__).resolve().parents[1]
+BLACKLIST = (
+    "Highrook",
+    "Roadwarden",
+    "Athanasy",
+    "Grimshire",
+    "Vagrus",
+    "Bubble_Plague_Doctor",
+    "Framework Zero",
+    "Dice Tribes",
+    "Die for the Lich",
+    "Head will roll",
+    "DFTL",
+    "SampleComic",
+    "tool_museum",
+    "B-to-A",
+    "suspended_not_default",
+    ".agents/rag",
+    "shared-layer-live-read-stub",
+    "handoff-ready-stopped",
+    "02_Localization_Resources",
+    "00_AI_HANDOFF",
+    "03_Release_Packages",
+    "D:\\WorkWork",
+    "D:/WorkWork",
+    "C:\\Users\\",
+)
+KEY = re.compile(r"sk-[a-z0-9_-]{16,}", re.I)
+TOKEN = re.compile(
+    r"""\bPARATRANZ_TOKEN\b["']?\s*\]?\s*(?:=(?!=)|:)\s*"""
+    r"""(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s,;#]+))""", re.I
+)
+PLACEHOLDER = re.compile(
+    r"<[^>]+>|\$[\w{}:.]+|%\w+%|\*+|(?:your[_-])?(?:token|placeholder|example|dummy|redacted|replace_me)",
+    re.I,
+)
+CODE = re.compile(r'^( {0,3})(`{3,}|~{3,})[^\n]*\n.*?^ {0,3}\2[ \t]*$|`+[^`\n]+`+', re.M | re.S)
+LINK = re.compile(
+    r"""\[[^\]\n]*\]\(\s*(?:<([^>]+)>|((?:\\.|[^()\s]|\([^()]*\))+))"""
+    r"""(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)"""
+)
+
+
+def files(*args):
+    data = subprocess.check_output(['git', 'ls-files', '-z', *args], cwd=ROOT)
+    return [ROOT / name for name in data.decode('utf-8').split('\0') if name]
+
+
+def blacklist_lines():
+    # Exempt only the literal list, not the rest of this test file.
+    for stmt in ast.parse(Path(__file__).read_text(encoding='utf-8')).body:
+        if isinstance(stmt, ast.Assign) and getattr(stmt.targets[0], 'id', '') == 'BLACKLIST':
+            return range(stmt.lineno, stmt.end_lineno + 1)
+    raise AssertionError('BLACKLIST definition missing')
+
+
+class RepoHygiene(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tracked = files()
+        cls.sources = cls.tracked + files('--others', '--exclude-standard', '--', '*.md', '*.py')
+        cls.docs = [p for p in cls.sources if p.suffix.lower() == '.md']
+
+    def test_privacy(self):
+        forbidden = re.compile('|'.join(map(re.escape, BLACKLIST)), re.I)
+        exempt = blacklist_lines()
+        this_file = Path(__file__).resolve()
+        for path in self.tracked:
+            name = path.relative_to(ROOT).as_posix()
+            data = path.read_bytes()
+            text = data.decode('utf-16' if data.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig', 'replace')
+            with self.subTest(file=name):
+                self.assertFalse(forbidden.search(name) or KEY.search(name), 'unsafe filename')
+                for number, line in enumerate(text.splitlines(), 1):
+                    if path == this_file and number in exempt:
+                        continue
+                    if forbidden.search(line) or KEY.search(line):
+                        self.fail(f'private reference or key at line {number}')
+                    for match in TOKEN.finditer(line):
+                        value = next(v for v in match.groups() if v is not None)
+                        if value and not PLACEHOLDER.fullmatch(value):
+                            self.fail(f'embedded token at line {number}')
+
+    def test_links(self):
+        for path in self.docs:
+            markdown = CODE.sub('', path.read_text(encoding='utf-8-sig'))
+            for match in LINK.finditer(markdown):
+                url = match[1] or match[2]
+                if url.lower().startswith(('https://', 'http://', 'mailto:', '#')):
+                    continue
+                relative = Path(unquote(url.split('#', 1)[0]).replace(r'\(', '(').replace(r'\)', ')'))
+                with self.subTest(file=path.relative_to(ROOT), link=url):
+                    self.assertFalse(relative.anchor, 'expected a relative link')
+                    target = (path.parent / relative).resolve()
+                    self.assertIn(ROOT, target.parents, 'link escapes checkout')
+                    self.assertTrue(target.is_file(), 'link target missing')
+
+    def test_budgets(self):
+        limits = {'AGENTS.md': 90, 'README.md': 140, 'LOCALIZATION_POLICY.md': 80}
+        limits.update({p.relative_to(ROOT): 140 for p in (ROOT / 'skills').glob('*.md')})
+        for name, limit in limits.items():
+            with self.subTest(file=name):
+                self.assertLessEqual(len((ROOT / name).read_bytes().splitlines()), limit)
+        self.assertLessEqual((ROOT / 'tools/INDEX.md').stat().st_size, 6144)
+        self.assertLessEqual(sum(p.stat().st_size for p in self.docs), 220000)
+
+    def test_python_and_artifacts(self):
+        for path in self.tracked:
+            parts = path.relative_to(ROOT).as_posix().lower().split('/')
+            self.assertFalse({'__pycache__', 'work_demo'}.intersection(parts) or parts[-1].endswith('.pyc'), parts)
+        with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
+            for index, path in enumerate(self.sources):
+                if path.suffix.lower() == '.py':
+                    with self.subTest(file=path.relative_to(ROOT)):
+                        py_compile.compile(str(path), cfile=str(Path(tmp) / f'{index}.pyc'), doraise=True)
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

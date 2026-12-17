@@ -1,0 +1,50 @@
+# S3–S4：用 ParaTranz 协作并取回译文
+
+适用于已有稳定键和文件映射、准备发给译员，或准备把协作译文导回本地的项目。仅需拉取时直接做只读检查和回填。同步完成的依据是记录能对齐、资源能重新生成、游戏里能正确显示。
+
+[工具用法](../tools/paratranz/tools/README.md) · [操作清单](../tools/paratranz/docs/PARATRANZ_OPERATION_CHECKLIST.md) · [API 速查](../tools/paratranz/docs/PARATRANZ_API_QUICKREF.md)
+
+## S3：确认协作范围
+
+准备当前版本的原文清单、稳定键、文件路径、占位符与回填规则。确认目标语言、项目 ID、哪些状态允许用于构建，以及谁负责确认线上写入。令牌只通过本机环境变量 `PARATRANZ_TOKEN` 提供。
+
+在仓库根目录使用 PowerShell 7。先查项目和文件，再查看公告、术语和一小页词条。以下命令只读远端，原始内容保存在独立的本地缓存中。
+
+```powershell
+$tool = './tools/paratranz/tools/Invoke-Paratranz.ps1'
+$projectId = [int](Read-Host '项目 ID')
+$cache = Join-Path ([IO.Path]::GetTempPath()) ("paratranz-$projectId-" + [guid]::NewGuid())
+& $tool -Action Project -ProjectId $projectId -OutFile "$cache/project.json"
+& $tool -Action Files -ProjectId $projectId -OutFile "$cache/files.json"
+& $tool -Action Announcements -ProjectId $projectId -Page 1 -PageSize 20 -OutFile "$cache/announcements-1.json"
+& $tool -Action Terms -ProjectId $projectId -Page 1 -PageSize 20 -OutFile "$cache/terms-1.json"
+$fileId = [int](Read-Host '从 files.json 选取文件 ID')
+& $tool -Action StringsPage -ProjectId $projectId -FileId $fileId -Page 1 -PageSize 10 -OutFile "$cache/sample.json"
+```
+
+公告可能包含成员限定内容，按 `pageCount` 逐页查看。比对样例的键、原文、上下文、译文和阶段；文件内同键对应多个位置时先明确映射。只向译员提供必要的场景、说话人和格式约束，本地回填所需的详细位置另行保留。
+
+## S3：需要线上改动时
+
+新增文件用 `UploadFile`，既有文件更新译文用 `UpdateFileTranslation`，单条修订用 `UpdateString`。同名路径不会自动合并。是否携带初稿、是否更改阶段分别确认。例：向已有文件导入少量译文，先按最新文件记录替换路径和 ID。
+
+```powershell
+& $tool -Action UpdateFileTranslation -ProjectId $projectId -FileId $fileId -ExpectedRemotePath 'chapters/dialog.json' -FilePath './changes.json' -DryRun -Force
+```
+
+1. 写前按操作清单留存远端可见快照。**所有写入都必须先用 `-DryRun -Force` 预演，再取得明确人工确认。** 展示范围、最终路径、覆盖风险、清理计划和回读方法。没有确认就停在预演；`-Force` 不能替代授权。
+2. 确认后复查远端有无并行修改，仅对获准的命令去掉 `-DryRun`。`-ForceOverwrite` 可能使已校对或锁定的译文退回初译，未经单独确认不要使用。
+3. 批量任务先试写最小样本，逐页回读并比对目标和未改行；通过后再存一次快照，然后小批执行、逐批核对。数量不符、错位、重复、状态意外变化或结果不明时停止。试写和清理同样需要预演及确认。
+
+## S4：拉取、回填、验证
+
+1. 拉取全项目可见词条到新目录：`$result = & $tool -Action StringsAll -ProjectId $projectId -OutDir "$cache/pull"`。使用 `$result.allFile` 指向的 `strings_all.json`，不要把返回摘要或单页样本当成全量输入。若项目依赖导出包，先查 `Artifacts` 再用 `DownloadArtifact`，核对时间、语言和包内结构。
+2. 对照本次 `Files` 和分页元数据核对可见数、隐藏数、重复 ID 和缺失键。以文件映射和稳定键定位，再核对原文与版本。原文变更、同键多义、缺译及未达到约定阶段的行单列复核，保留原文或项目约定的回退文本，禁止按行号硬套译文。
+3. 用项目转换工具在副本上回填，保留编码、换行、转义、占位符、富文本和不可译字段。重新解析输出，比较条目数、键集合、占位符及非目标字段，确认没有误改。检查导出元数据未混入可发布资源。
+4. 在当前构建中抽查菜单、长句、变量替换和回退路径，记录缺字、截断与错位。报告本次来源版本、拉取数、回填数、跳过原因、结构检查与实机结果。翻译覆盖率、人工审校和发布验收分别记录。
+
+## 接口变化时怎样更新工具
+
+- 记录日期、运行时、操作名、脱敏错误及旧行为。先排除权限、网络和 PowerShell 版本问题。核对官方 API 或 OpenAPI、现有工具映射，再看网页实际请求。文档页只返回网页外壳不能证明接口不存在。
+- 用 `Project`、`Files` 和小页 `StringsPage` 依次核对方法、认证、字段和计数。归档异常先查生成状态再检查 ZIP。写入行为无法只读确认时，列出最小试写的对象、可观察字段、残留和清理方式，遵守同样的预演与人工确认要求。
+- 确认变化后只调整相关解析或操作，保留已有命令、显式输出位置和写入保护。同步更新速查、清单、示例与[离线测试](../tools/paratranz/tests/Test-ParatranzTool.ps1)。按工具说明执行离线测试，再用获准的只读样例核对。记录验证方式与尚未确认的行为，不保存认证头、完整导出或内部公告。

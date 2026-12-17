@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>AI 网页端本地化协作工作台（纯离线）</title>
+<style>
+  :root {
+    --bg: #0f172a; --panel: #1e293b; --panel-2: #162033; --border: #334155;
+    --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e;
+    --warn: #f59e0b; --err: #ef4444; --btn: #0284c7; --btn-hover: #0369a1;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  header { padding: 14px 20px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; background: var(--panel-2); }
+  header h1 { margin: 0; font-size: 17px; font-weight: 600; }
+  header .sub { font-size: 12px; color: var(--muted); }
+  .layout { display: grid; grid-template-columns: 270px 1fr 1fr; gap: 14px; padding: 14px; height: calc(100vh - 64px); }
+  @media (max-width: 1100px) { .layout { grid-template-columns: 1fr; height: auto; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; display: flex; flex-direction: column; overflow: hidden; min-height: 0; }
+  .card-head { padding: 10px 14px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; background: var(--panel-2); font-size: 13px; font-weight: 600; }
+  .card-body { padding: 12px 14px; overflow: auto; flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+  button, .file-label { background: var(--btn); color: #fff; border: none; border-radius: 6px; padding: 7px 12px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px; transition: background .15s; }
+  button:hover, .file-label:hover { background: var(--btn-hover); }
+  button.sec { background: #334155; }
+  button.sec:hover { background: #475569; }
+  button.ok { background: #15803d; }
+  button.ok:hover { background: #166534; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  input[type="file"] { display: none; }
+  .pack-item { padding: 9px 10px; border: 1px solid var(--border); border-radius: 8px; cursor: pointer; background: var(--panel-2); transition: border-color .15s; }
+  .pack-item:hover { border-color: var(--accent); }
+  .pack-item.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .pack-title { font-weight: 600; font-size: 13px; display: flex; justify-content: space-between; align-items: center; }
+  .pack-meta { font-size: 11px; color: var(--muted); margin-top: 4px; }
+  .badge { font-size: 11px; padding: 1px 7px; border-radius: 999px; font-weight: 600; }
+  .b-wait { background: #334155; color: #cbd5e1; }
+  .b-pass { background: rgba(34,197,94,.2); color: #4ade80; }
+  .b-warn { background: rgba(245,158,11,.2); color: #fbbf24; }
+  .b-fail { background: rgba(239,68,68,.2); color: #f87171; }
+  .stats-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .stat-box { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; }
+  .stat-box .k { font-size: 11px; color: var(--muted); }
+  .stat-box .v { font-size: 15px; font-weight: 600; margin-top: 2px; }
+  textarea { width: 100%; background: #0b1220; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 10px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; line-height: 1.5; resize: vertical; }
+  .toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .opt-bar { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; font-size: 12px; color: var(--muted); }
+  .opt-bar label { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
+  .term-chip { display: inline-block; background: #0b1220; border: 1px solid var(--border); border-radius: 6px; padding: 3px 8px; margin: 3px 4px 3px 0; font-size: 12px; }
+  .term-chip b { color: var(--accent); }
+  .term-chip .tier { font-size: 10px; padding: 0 4px; border-radius: 4px; margin-right: 4px; }
+  .term-chip .tier-a { background: rgba(56,189,248,.18); color: #38bdf8; }
+  .term-chip .tier-b { background: rgba(148,163,184,.18); color: #cbd5e1; }
+  .issue { padding: 7px 10px; border-radius: 6px; font-size: 12px; border-left: 3px solid var(--err); background: rgba(239,68,68,.1); }
+  .issue.warn { border-left-color: var(--warn); background: rgba(245,158,11,.1); }
+  .issue.ok { border-left-color: var(--ok); background: rgba(34,197,94,.12); color: #86efac; }
+  .row-edit { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; background: var(--panel-2); }
+  .row-edit .orig { font-size: 12px; color: #cbd5e1; white-space: pre-wrap; margin: 4px 0 6px; background: #0b1220; padding: 6px 8px; border-radius: 6px; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #0284c7; color: #fff; padding: 8px 16px; border-radius: 8px; font-size: 13px; opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 99; }
+  .toast.show { opacity: 1; }
+  .hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>AI 网页端本地化协作工作台</h1>
+    <div class="sub">纯本地离线运行 · 零浏览器插件 · 适配 Gemini / ChatGPT 网页端一键复制、贴回校验与导出</div>
+  </div>
+  <div class="toolbar">
+    <label class="file-label">
+      📂 导入提示词包（可多选 pack_*.json）
+      <input id="packInput" type="file" accept=".json" multiple />
+    </label>
+  </div>
+</header>
+
+<div class="layout">
+  <!-- 左栏：批次列表 -->
+  <section class="card">
+    <div class="card-head">
+      <span>批次列表</span>
+      <span id="packCount" class="badge b-wait">0 包</span>
+    </div>
+    <div class="card-body" id="packList">
+      <div class="hint">
+        请点击右上角按钮，选择由 <code>build_web_packs.py</code> 生成的一个或多个 <code>pack_*.json</code> 文件。<br><br>
+        所有解析与校验均在你的本机浏览器内存完成，不发送任何网络请求。
+      </div>
+    </div>
+  </section>
+
+  <!-- 中栏：提示词与命中术语 -->
+  <section class="card">
+    <div class="card-head">
+      <span id="midTitle">当前批次提示词</span>
+      <div class="toolbar">
+        <button id="copyFullBtn" disabled>复制完整提示词</button>
+        <button id="copyGemBtn" class="sec" disabled title="已将风格指南存入 Gemini Gem 时使用，更省输入长度">仅复制数据块（Gem用）</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="stats-grid" id="statsGrid">
+        <div class="stat-box"><div class="k">本批条数 / 英文词数</div><div class="v" id="stItems">—</div></div>
+        <div class="stat-box"><div class="k">命中术语 / 估算输入 Token</div><div class="v" id="stTokens">—</div></div>
+      </div>
+      <div>
+        <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">本批自动命中术语子集（A 档硬术语 / B 档语境参考）：</div>
+        <div id="termBox" class="hint">—</div>
+      </div>
+      <div id="voiceBox" class="hint" hidden></div>
+      <div style="display:flex;flex-direction:column;flex:1;min-height:180px;">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">提示词预览（可直接复制发送给 Gemini 网页端）：</div>
+        <textarea id="promptPreview" readonly style="flex:1;min-height:220px;" placeholder="导入 pack_*.json 后在此预览…"></textarea>
+      </div>
+    </div>
+  </section>
+
+  <!-- 右栏：贴回译文 + 实时校验 + 导出 -->
+  <section class="card">
+    <div class="card-head">
+      <span>贴回 AI 回复 & 实时硬门禁校验</span>
+      <div class="toolbar">
+        <button id="checkBtn" class="sec" disabled>立即校验</button>
+        <button id="downloadBtn" class="ok" disabled>下载译文 JSON</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="opt-bar">
+        <label><input id="optStrictNewline" type="checkbox" checked /> 严格换行（不一致/丢段判 FAIL）</label>
+        <label><input id="optCheckContext" type="checkbox" /> 连查 B 档语境术语</label>
+      </div>
+      <textarea id="replyInput" rows="9" placeholder="把 Gemini 网页端返回的 JSON 回复（带不带 ```json 代码块都可以）整段粘贴到这里…"></textarea>
+      <div id="qaSummary" class="hint">粘贴后自动提取 JSON 并校验：ID 完整性、空译文、占位符/标签、换行、斜杠/星号格式、英文残留、数字与术语。</div>
+      <div id="discoveryBox" class="hint" hidden></div>
+      <div id="qaIssues" style="display:flex;flex-direction:column;gap:6px;"></div>
+      <div id="inlineEditor" style="display:flex;flex-direction:column;gap:8px;"></div>
+    </div>
+  </section>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+(() => {
+  const MARK_RE = /<<[^>\r\n]{1,120}>>|%[A-Za-z_][A-Za-z0-9_]{1,48}%|\{[^{}\r\n]{1,64}\}|(?<!\d)%(?:\d+\$)?[-+#0]*\d*(?:\.\d+)?[hlL]?[diuoxXfFeEgGcsp](?![A-Za-z0-9_%])|<\/?[A-Za-z][A-Za-z0-9_=-]*(?:[^>\r\n]{0,80})?\/?>|\[\/?[A-Za-z][A-Za-z0-9_=-]*(?:[^\]\r\n]{0,64})?\/?\]|\\[nrt]/g;
+  const URL_RE = /https?:\/\/\S+/gi;
+  const NUMBER_RE = /(?<![A-Za-z0-9_])\d+(?:[.,]\d+)?(?![A-Za-z0-9_])/g;
+  const EN_RUN_RE = /\b[A-Za-z]{2,}(?:\s+[A-Za-z]{2,}){2,}\b/g;
+  const SLASH_EN_RE = /(?<![A-Za-z0-9_:/])\/([A-Za-z][A-Za-z0-9' -]{1,32})\/(?![A-Za-z0-9_/])/g;
+  const SLASH_SPAN_RE = /(?<![A-Za-z0-9_:/])\/(?!\s)[^/\r\n]{1,64}(?<!\s)\/(?![A-Za-z0-9_/])/g;
+  const STAR_SPAN_RE = /(?<!\*)\*(?!\s)[^*\r\n]{1,64}(?<!\s)\*(?!\*)/g;
+  const CJK_RE = /[\u4e00-\u9fff]/;
+
+  const packs = [];
+  let activeIdx = -1;
+
+  const $ = id => document.getElementById(id);
+  const toast = msg => {
+    const el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), 2200);
+  };
+
+  function countMarks(str) {
+    const map = {};
+    let br = 0;
+    const m = (str || '').match(MARK_RE) || [];
+    for (const tok of m) {
+      const low = tok.toLowerCase();
+      if (low === '<br>' || low === '<br/>' || low === '<br />') {
+        br += 1;
+        continue;
+      }
+      map[tok] = (map[tok] || 0) + 1;
+    }
+    return { map, br };
+  }
+
+  function stripMarksAndUrls(str) {
+    return (str || '').replace(MARK_RE, ' ').replace(URL_RE, ' ');
+  }
+
+  function sameCounter(a, b) {
+    const ka = Object.keys(a), kb = Object.keys(b);
+    if (ka.length !== kb.length) return false;
+    return ka.every(k => a[k] === b[k]);
+  }
+
+  function extractJsonObject(text) {
+    const raw = (text || '').trim();
+    if (!raw) return null;
+    const fence = raw.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/i);
+    let candidate = fence ? fence[1] : raw;
+    if (!fence && !raw.startsWith('[')) {
+      const i = candidate.indexOf('{'), j = candidate.lastIndexOf('}');
+      if (i !== -1 && j > i) candidate = candidate.slice(i, j + 1);
+    }
+    const obj = JSON.parse(candidate);
+    if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+      throw new Error('顶层必须是 JSON 对象');
+    }
+    if ('translations' in obj || 'discovered_terms' in obj) {
+      const { translations, discovered_terms } = obj;
+      if (!translations || typeof translations !== 'object' || Array.isArray(translations) ||
+          Object.values(translations).some(v => typeof v !== 'string')) {
+        throw new Error('translations 必须是 {"uid": "译文"} 对象，译文必须为字符串');
+      }
+      return { translations, discovered_terms: Array.isArray(discovered_terms) ? discovered_terms : null };
+    }
+    for (const [k, v] of Object.entries(obj)) obj[k] = v == null ? '' : String(v);
+    return { translations: obj, discovered_terms: null };
+  }
+
+  function escapeRegExp(s) {
+    return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function validatePack(pack, trans) {
+    const strictNewline = $('optStrictNewline').checked;
+    const checkContext = $('optCheckContext').checked;
+    const errors = [], warnings = [];
+    const expected = pack.items.map(x => String(x.uid));
+    const expectedSet = new Set(expected);
+    const actualSet = new Set(Object.keys(trans));
+
+    const allowedEnSlash = new Set();
+    for (const t of (pack.matched_terms || [])) {
+      const opts = (t.translation_options && t.translation_options.length) ? t.translation_options : [String(t.translation || '')];
+      for (const o of opts) {
+        if (o.length >= 3 && o.startsWith('/') && o.endsWith('/')) {
+          allowedEnSlash.add(o.slice(1, -1).trim().toLowerCase());
+        }
+      }
+    }
+
+    for (const uid of expected) {
+      if (!actualSet.has(uid)) errors.push({ uid, code: 'E_MISSING_ID', detail: '缺少该 uid 译文' });
+    }
+    for (const uid of actualSet) {
+      if (!expectedSet.has(uid)) errors.push({ uid, code: 'E_EXTRA_ID', detail: '多出未知 uid' });
+    }
+
+    for (const it of pack.items) {
+      const uid = String(it.uid);
+      if (!(uid in trans)) continue;
+      const orig = String(it.original || '');
+      const zh = trans[uid];
+      if (!zh.trim()) {
+        errors.push({ uid, code: 'E_EMPTY', detail: '译文为空' });
+        continue;
+      }
+      const m1 = countMarks(orig), m2 = countMarks(zh);
+      if (!sameCounter(m1.map, m2.map)) {
+        errors.push({ uid, code: 'E_MARK_MISMATCH', detail: `标记计数不一致：原文 ${JSON.stringify(m1.map)} vs 译文 ${JSON.stringify(m2.map)}` });
+      }
+      if (m1.br !== m2.br) {
+        (strictNewline ? errors : warnings).push({ uid, code: 'W_BR_DIFF', detail: `<br> 数量不同：原文 ${m1.br} vs 译文 ${m2.br}` });
+      }
+      const nl1 = (orig.match(/\n/g) || []).length;
+      const nl2 = (zh.match(/\n/g) || []).length;
+      if (nl1 !== nl2) {
+        const extra = (nl1 > 0 && nl2 === 0) ? '（原文分段/空行已全部丢失）' : '';
+        (strictNewline ? errors : warnings).push({ uid, code: 'W_NEWLINE_DIFF', detail: `换行数不同：原文 ${nl1} vs 译文 ${nl2}${extra}` });
+      }
+
+      const origClean = stripMarksAndUrls(orig);
+      const zhClean = stripMarksAndUrls(zh);
+
+      const n1 = {}, n2 = {};
+      for (const x of (origClean.match(NUMBER_RE) || [])) n1[x] = (n1[x] || 0) + 1;
+      for (const x of (zhClean.match(NUMBER_RE) || [])) n2[x] = (n2[x] || 0) + 1;
+      const missingNums = {};
+      for (const [k, v] of Object.entries(n1)) {
+        if (v > (n2[k] || 0)) missingNums[k] = v - (n2[k] || 0);
+      }
+      if (Object.keys(missingNums).length) {
+        warnings.push({ uid, code: 'W_NUM_MISSING', detail: `原文数值疑似缺失或改动：${JSON.stringify(missingNums)}` });
+      }
+
+      const enRuns = zhClean.match(EN_RUN_RE) || [];
+      if (enRuns.length) {
+        warnings.push({ uid, code: 'W_EN_RESIDUAL', detail: `疑似连续英文残留：${enRuns.slice(0, 3).join(' | ')}` });
+      }
+
+      const slashEnHits = [];
+      let mSlash;
+      SLASH_EN_RE.lastIndex = 0;
+      while ((mSlash = SLASH_EN_RE.exec(zhClean)) !== null) {
+        if (!allowedEnSlash.has(mSlash[1].trim().toLowerCase())) {
+          slashEnHits.push(`/${mSlash[1]}/`);
+        }
+      }
+      if (slashEnHits.length) {
+        warnings.push({ uid, code: 'W_SLASH_EN_RESIDUAL', detail: `疑似斜杠英文未译残留：${slashEnHits.slice(0, 3).join(', ')}` });
+      }
+
+      const osCnt = (origClean.match(SLASH_SPAN_RE) || []).length;
+      const zsCnt = (zhClean.match(SLASH_SPAN_RE) || []).length;
+      if (osCnt !== zsCnt) {
+        warnings.push({ uid, code: 'W_STYLE_DELIM_DIFF', detail: `成对斜杠 /.../ 片段数不一致：原文 ${osCnt} vs 译文 ${zsCnt}` });
+      }
+      const ostCnt = (origClean.match(STAR_SPAN_RE) || []).length;
+      const zstCnt = (zhClean.match(STAR_SPAN_RE) || []).length;
+      if (ostCnt !== zstCnt) {
+        warnings.push({ uid, code: 'W_STYLE_DELIM_DIFF', detail: `成对星号 *...* 片段数不一致：原文 ${ostCnt} vs 译文 ${zstCnt}` });
+      }
+
+      if (CJK_RE.test(zhClean) && zhClean.includes('"')) {
+        warnings.push({ uid, code: 'W_PUNCT_STYLE', detail: '中文译文去标签后残留英文半角直双引号 `"`，建议改用中文全角引号“”' });
+      }
+
+      for (const t of (pack.matched_terms || [])) {
+        if (t.tier && t.tier !== 'strict' && !checkContext) continue;
+        const aliases = (t.aliases && t.aliases.length ? t.aliases : [t.term]).slice().sort((a, b) => b.length - a.length);
+        const cs = typeof t.caseSensitive === 'boolean' ? t.caseSensitive : (/^[A-Z]/.test(aliases[0]) && /[a-z]/.test(aliases[0]));
+        const joined = aliases.map(escapeRegExp).join('|');
+        let srcHits = 0, slashSrcHits = 0;
+        if (t.slash_wrapped && /^[A-Z]/.test(aliases[0]) && /[a-z]/.test(aliases[0])) {
+          const slashRe = new RegExp(`/(?:${joined})/`, 'gi');
+          slashSrcHits = (orig.match(slashRe) || []).length;
+          const capRe = new RegExp(`(?<![A-Za-z0-9_])(?:${joined})(?![A-Za-z0-9_])`, 'g');
+          const cHits = (orig.replace(slashRe, ' ').match(capRe) || []).length;
+          srcHits = slashSrcHits + cHits;
+        } else {
+          const srcRe = new RegExp(`(?<![A-Za-z0-9_])(?:${joined})(?![A-Za-z0-9_])`, cs ? 'g' : 'gi');
+          srcHits = (orig.match(srcRe) || []).length;
+          if (srcHits) {
+            const slashRe = new RegExp(`/(?:${joined})/`, cs ? 'g' : 'gi');
+            slashSrcHits = (orig.match(slashRe) || []).length;
+          }
+        }
+        if (!srcHits) continue;
+        const rawOpts = (t.translation_options && t.translation_options.length)
+          ? t.translation_options
+          : String(t.translation || '').split(/\s+\/\s+|[｜|；;／]/).map(s => s.trim()).filter(Boolean);
+        const coreOpts = [...new Set(rawOpts.map(o => (o.length >= 3 && o.startsWith('/') && o.endsWith('/') && !o.includes(' / ')) ? o.slice(1, -1).trim() : o).filter(Boolean))].sort((a, b) => b.length - a.length);
+        if (!coreOpts.length) continue;
+        const zhRe = new RegExp(coreOpts.map(escapeRegExp).join('|'), 'g');
+        const zhHits = (zh.match(zhRe) || []).length;
+        const zhSlashRe = new RegExp(coreOpts.map(o => escapeRegExp(`/${o}/`)).join('|'), 'g');
+        const zhSlashHits = (zh.match(zhSlashRe) || []).length;
+        if (zhHits === 0) {
+          warnings.push({ uid, code: 'W_TERM_MISSING', detail: `命中术语 ${t.term}（${srcHits} 次），建议主译「${t.translation}」未出现` });
+        } else if (srcHits >= 2 && zhHits < srcHits) {
+          warnings.push({ uid, code: 'W_TERM_COUNT_LOW', detail: `同条一致性：${t.term} 原文出现 ${srcHits} 次，译文主译仅出现 ${zhHits} 次` });
+        }
+        if (slashSrcHits > 0 && t.slash_wrapped && zhHits > 0 && zhSlashHits < slashSrcHits) {
+          warnings.push({ uid, code: 'W_TERM_SLASH_FMT', detail: `斜杠格式：原文 /${t.term}/ 出现 ${slashSrcHits} 次，译文带斜杠译名仅出现 ${zhSlashHits} 次` });
+        }
+      }
+    }
+    return { errors, warnings, gate: errors.length === 0 ? 'PASS' : 'FAIL' };
+  }
+
+  function renderPackList() {
+    $('packCount').textContent = `${packs.length} 包`;
+    const list = $('packList');
+    list.innerHTML = '';
+    packs.forEach((entry, idx) => {
+      const div = document.createElement('div');
+      div.className = 'pack-item' + (idx === activeIdx ? ' active' : '');
+      let badge = '<span class="badge b-wait">待译</span>';
+      if (entry.qa) {
+        if (entry.qa.gate === 'FAIL') badge = `<span class="badge b-fail">FAIL (${entry.qa.errors.length})</span>`;
+        else if (entry.qa.warnings.length > 0) badge = `<span class="badge b-warn">PASS / 告警 ${entry.qa.warnings.length}</span>`;
+        else badge = '<span class="badge b-pass">PASS</span>';
+      }
+      const m = entry.pack.meta || {};
+      div.innerHTML = `<div class="pack-title"><span>${entry.pack.pack_id}</span>${badge}</div>
+        <div class="pack-meta">${m.item_count || entry.pack.items.length} 条 · ${m.word_count || 0} 词 · 术语 ${m.matched_term_count || 0}</div>`;
+      div.onclick = () => selectPack(idx);
+      list.appendChild(div);
+    });
+  }
+
+  function selectPack(idx) {
+    activeIdx = idx;
+    const entry = packs[idx];
+    const p = entry.pack;
+    const m = p.meta || {};
+    $('midTitle').textContent = `当前批次：${p.pack_id}`;
+    $('stItems').textContent = `${m.item_count || p.items.length} 条 / ${m.word_count || 0} 词`;
+    $('stTokens').textContent = `${m.matched_term_count || 0} 条 / ~${m.est_input_tokens_full || 0} (Gem ~${m.est_input_tokens_gem || 0})`;
+    const termBox = $('termBox');
+    if (p.matched_terms && p.matched_terms.length) {
+      termBox.innerHTML = p.matched_terms.map(t => {
+        const isStrict = !t.tier || t.tier === 'strict';
+        const badge = isStrict ? '<span class="tier tier-a">A档</span>' : '<span class="tier tier-b">B档</span>';
+        return `<span class="term-chip">${badge}<code>${escapeHtml(t.term)}</code> → <b>${escapeHtml(t.translation)}</b></span>`;
+      }).join('');
+    } else {
+      termBox.textContent = '（本批未命中独立术语表条目）';
+    }
+    const voices = Array.isArray(p.matched_voices) ? p.matched_voices : [];
+    const voiceBox = $('voiceBox');
+    voiceBox.hidden = !voices.length;
+    voiceBox.innerHTML = voices.length ? '本批命中角色声音卡：<br>' + voices.map(card => {
+      const name = [card.name, card.zh].filter(Boolean).join(' → ');
+      const voice = card.voice ? '：' + escapeHtml(card.voice) : '';
+      return `<span class="term-chip"><b>${escapeHtml(name)}</b>${voice}</span>`;
+    }).join('') : '';
+    $('promptPreview').value = p.prompt_full || '';
+    $('replyInput').value = entry.rawReply || '';
+    $('copyFullBtn').disabled = false;
+    $('copyGemBtn').disabled = false;
+    $('checkBtn').disabled = false;
+    renderPackList();
+    runCheck(false);
+  }
+
+  function escapeHtml(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function runCheck(showToastMsg = false) {
+    if (activeIdx < 0) return;
+    const entry = packs[activeIdx];
+    entry.rawReply = $('replyInput').value;
+    const issuesEl = $('qaIssues');
+    const editorEl = $('inlineEditor');
+    issuesEl.innerHTML = '';
+    editorEl.innerHTML = '';
+
+    const discoveryBox = $('discoveryBox');
+    discoveryBox.hidden = true;
+    discoveryBox.innerHTML = '';
+    entry.payload = null;
+    if (!entry.rawReply.trim()) {
+      entry.qa = null;
+      $('downloadBtn').disabled = true;
+      $('qaSummary').textContent = '等待粘贴 Gemini 回复…';
+      renderPackList();
+      return;
+    }
+
+    let reply;
+    try {
+      reply = extractJsonObject(entry.rawReply);
+    } catch (e) {
+      entry.qa = { gate: 'FAIL', errors: [{ uid: '*', code: 'E_JSON', detail: e.message }], warnings: [] };
+      $('downloadBtn').disabled = true;
+      $('qaSummary').innerHTML = '<span style="color:#f87171;">JSON 解析失败</span>';
+      issuesEl.innerHTML = `<div class="issue">[E_JSON] ${escapeHtml(e.message)}</div>`;
+      renderPackList();
+      return;
+    }
+
+    const { translations: trans, discovered_terms: terms } = reply;
+    const qa = validatePack(entry.pack, trans);
+    entry.payload = terms === null ? trans : reply;
+    if (terms !== null) {
+      discoveryBox.hidden = false;
+      discoveryBox.innerHTML = `本批发现 ${terms.length} 条：` + terms.map(t =>
+        `<span class="term-chip">${escapeHtml(t?.en ?? '')} → <b>${escapeHtml(t?.zh ?? '')}</b> (${escapeHtml(t?.type ?? 'proper_noun')})</span>`
+      ).join('');
+    }
+    entry.qa = qa;
+    $('downloadBtn').disabled = qa.gate !== 'PASS';
+
+    if (qa.gate === 'PASS') {
+      $('qaSummary').innerHTML = `<span style="color:#4ade80;font-weight:600;">硬门禁 PASS</span>（共 ${entry.pack.items.length} 条；告警 ${qa.warnings.length} 条，可直接下载结果 JSON）`;
+      if (qa.warnings.length === 0) {
+        issuesEl.innerHTML = '<div class="issue ok">所有硬规则与提示检查均已通过！</div>';
+      }
+    } else {
+      $('qaSummary').innerHTML = `<span style="color:#f87171;font-weight:600;">硬门禁 FAIL</span>（硬错误 ${qa.errors.length} 条，告警 ${qa.warnings.length} 条；可在下方直接修补后下载）`;
+    }
+
+    qa.errors.forEach(e => {
+      issuesEl.innerHTML += `<div class="issue"><b>[${e.code}]</b> uid=<code>${escapeHtml(e.uid)}</code>：${escapeHtml(e.detail)}</div>`;
+    });
+    qa.warnings.forEach(w => {
+      issuesEl.innerHTML += `<div class="issue warn"><b>[${w.code}]</b> uid=<code>${escapeHtml(w.uid)}</code>：${escapeHtml(w.detail)}</div>`;
+    });
+
+    const problemUids = [...new Set([...qa.errors, ...qa.warnings].map(x => x.uid).filter(u => u !== '*'))];
+    if (problemUids.length) {
+      const title = document.createElement('div');
+      title.className = 'hint';
+      title.style.marginTop = '4px';
+      title.textContent = '快捷微调问题条目（修改后自动同步回上方 JSON 并重新校验）：';
+      editorEl.appendChild(title);
+      problemUids.forEach(uid => {
+        const it = entry.pack.items.find(x => String(x.uid) === uid);
+        if (!it) return;
+        const box = document.createElement('div');
+        box.className = 'row-edit';
+        box.innerHTML = `<div style="font-size:12px;font-weight:600;">uid=<code>${escapeHtml(uid)}</code> · ${escapeHtml(it.key || '')}</div>
+          <div class="orig">${escapeHtml(it.original)}</div>`;
+        const ta = document.createElement('textarea');
+        ta.rows = 3;
+        ta.value = trans[uid] || '';
+        ta.onchange = () => {
+          trans[uid] = ta.value;
+          $('replyInput').value = JSON.stringify(entry.payload, null, 2);
+          runCheck(false);
+        };
+        box.appendChild(ta);
+        editorEl.appendChild(box);
+      });
+    }
+
+    renderPackList();
+    if (showToastMsg) toast(qa.gate === 'PASS' ? '校验通过！' : `存在 ${qa.errors.length} 处硬错误`);
+  }
+
+  $('packInput').onchange = async e => {
+    const files = Array.from(e.target.files || []).sort((a, b) => a.name.localeCompare(b.name));
+    if (!files.length) return;
+    packs.length = 0;
+    for (const f of files) {
+      try {
+        const obj = JSON.parse(await f.text());
+        if (obj && Array.isArray(obj.items)) packs.push({ pack: obj, rawReply: '', payload: null, qa: null });
+      } catch (err) {
+        toast(`跳过无效文件 ${f.name}`);
+      }
+    }
+    if (packs.length) {
+      selectPack(0);
+      toast(`已导入 ${packs.length} 个提示词包`);
+    }
+  };
+
+  async function copyText(str, label) {
+    try {
+      await navigator.clipboard.writeText(str);
+      toast(`已复制${label}`);
+    } catch {
+      $('promptPreview').value = str;
+      $('promptPreview').select();
+      document.execCommand('copy');
+      toast(`已复制${label}`);
+    }
+  }
+
+  $('copyFullBtn').onclick = () => {
+    if (activeIdx < 0) return;
+    const s = packs[activeIdx].pack.prompt_full || '';
+    $('promptPreview').value = s;
+    copyText(s, '完整提示词');
+  };
+  $('copyGemBtn').onclick = () => {
+    if (activeIdx < 0) return;
+    const s = packs[activeIdx].pack.prompt_gem_body || '';
+    $('promptPreview').value = s;
+    copyText(s, '仅数据块（Gem 模式）');
+  };
+  $('checkBtn').onclick = () => runCheck(true);
+  $('optStrictNewline').onchange = () => runCheck(false);
+  $('optCheckContext').onchange = () => runCheck(false);
+  let debounceTimer;
+  $('replyInput').oninput = () => {
+    clearTimeout(debounceTimer);
+    $('downloadBtn').disabled = true;
+    debounceTimer = setTimeout(() => runCheck(false), 350);
+  };
+  $('downloadBtn').onclick = () => {
+    if (activeIdx < 0) return;
+    const entry = packs[activeIdx];
+    if (!entry.payload || entry.qa.gate !== 'PASS') return;
+    const blob = new Blob([JSON.stringify(entry.payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${entry.pack.pack_id}_out.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast(`已下载 ${entry.pack.pack_id}_out.json`);
+  };
+})();
+</script>
+</body>
+</html>
