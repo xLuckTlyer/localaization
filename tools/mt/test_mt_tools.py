@@ -545,11 +545,12 @@ class TestMtAutomation(unittest.TestCase):
         result = subprocess.run([sys.executable, TOOL_DIR / script, *args], capture_output=True)
         self.assertEqual(result.returncode, expected, (result.stdout, result.stderr))
 
-    def build(self, rows, *args):
+    def build(self, rows, *args, with_guide=True):
         source = self.save("src/s1.json", [dict({"id": i, "file": "demo.json", "stage": 1}, **row)
                                           for i, row in enumerate(rows, 1)])
+        guide = ("--style-guide", self.guide) if with_guide else ()
         self.cli("build_web_packs.py", "--strings", source, "--terms", self.terms,
-                 "--style-guide", self.guide, "--out-dir", self.packs, *args)
+                 *guide, "--out-dir", self.packs, *args)
         index = self.load(self.packs / "index.json")
         return [self.load(self.packs / entry["json_file"]) for entry in index["packs"]]
 
@@ -688,6 +689,98 @@ class TestMtAutomation(unittest.TestCase):
         self.assertNotIn("discovered_terms", single["prompt_full"])
         self.assertNotIn("dup_of", single["items"][0])
 
+    def test_audit_drafts_priority_filtering_and_prompt(self):
+        drafts = self.root / "previous"
+        self.save(drafts / "pack_001_out.json", {"1": "首轮译文"})
+        self.save(drafts / "pack_002_out.json", {"translations": {"2": "扩展译文"}})
+        self.save(self.terms, [{"term": "Orion", "translation": "猎户"},
+                               {"term": "rest", "translation": "休整", "pos": "verb"}])
+        voices = self.save("voices.json", [{"name": "Mira", "voice": "VOICE-CARD"}])
+        rows = [dict(original="Orion, rest.", translation="旧稿", key="camp_call", context="Mira speaks"),
+                dict(original="Go."), dict(original="Stay.", translation="快照译文"), dict(original="Stop.")]
+        args = ("--mode", "audit", "--drafts-dir", drafts, "--voices", voices)
+        pack, = self.build(rows, *args)
+        self.assertEqual(pack["meta"]["mode"], "audit")
+        self.assertEqual(pack["meta"]["drafts_source"], drafts.name)
+        self.assertEqual({i["uid"]: i["existing_translation"] for i in pack["items"]},
+                         {"1": "首轮译文", "2": "扩展译文", "3": "快照译文"})
+        self.assertEqual({t["term"]: t["tier"] for t in pack["matched_terms"]},
+                         {"Orion": "strict", "rest": "context"})
+        self.assertIn("二审", pack["prompt_full"])
+        for marker in ("camp_call", "Mira speaks", "VOICE-CARD", "猎户", "休整", "首轮译文", "扩展译文",
+                       "快照译文", "checked_count", "findings", "must_fix", "polish", "category", "issue",
+                       "suggestion", "mistranslation", "truncation"):
+            self.assertIn(marker, pack["prompt_gem_body"])
+        self.assertNotIn("旧稿", pack["prompt_full"])
+        all_rows, = self.build(rows, *args, "--include-empty-drafts", "--dedup")
+        self.assertEqual([i["uid"] for i in all_rows["items"]], ["1", "2", "3", "4"])
+        dup_pack, = self.build([dict(original="Go.", translation="走。"), dict(original="Go.", translation="走。")],
+                               "--mode", "audit", "--dedup")
+        self.assertFalse(any("dup_of" in item for item in dup_pack["items"]))
+        self.assertNotIn("dup_of", dup_pack["prompt_full"])
+        empty_drafts = self.root / "empty_drafts"
+        empty_drafts.mkdir()
+        source = self.save("src/s_empty.json", [dict(id=1, file="demo.json", stage=1, original="Go.", translation="走。")])
+        self.cli("build_web_packs.py", "--strings", source, "--mode", "audit",
+                 "--drafts-dir", empty_drafts, "--out-dir", self.root / "packs_empty", expected=2)
+        # --limit-items 截断后，--drafts-dir 统计应只反映最终入包条目，而非截断前全量
+        limited_src = self.save("src/s_lim.json", [
+            dict(id=1, file="demo.json", stage=1, original="One.", translation="旧1"),
+            dict(id=2, file="demo.json", stage=1, original="Two.", translation="旧2"),
+            dict(id=3, file="demo.json", stage=1, original="Three.", translation="旧3"),
+        ])
+        res = subprocess.run(
+            [sys.executable, TOOL_DIR / "build_web_packs.py", "--strings", limited_src, "--mode", "audit",
+             "--drafts-dir", drafts, "--limit-items", "2", "--out-dir", self.root / "packs_lim"],
+            capture_output=True, text=True, encoding="utf-8",
+            env={**os.environ, "PYTHONUTF8": "1"},
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertIn("命中 2 条，沿用快照 0 条", res.stdout)
+
+    def test_polish_baseline_defaults_and_overrides(self):
+        for guide, flags, enabled in ((False, (), True), (True, (), False),
+                                      (True, ("--polish-baseline",), True),
+                                      (False, ("--no-polish-baseline",), False)):
+            with self.subTest(guide=guide, flags=flags):
+                pack, = self.build([dict(original="Go.")], *flags, with_guide=guide)
+                self.assertIs(pack["meta"]["polish_baseline"], enabled)
+                self.assertEqual("GB/T 15834" in pack["prompt_full"], enabled)
+                self.assertEqual("STYLE-MARKER" in pack["prompt_full"], guide)
+
+    def test_cjk_punctuation_warnings_and_exclusions(self):
+        cases = {"等等。。。": "W_ELLIPSIS_STYLE", "哦…好": "W_ELLIPSIS_STYLE",
+                 "等等...": "W_ELLIPSIS_STYLE", "...好吧": "W_ELLIPSIS_STYLE",
+                 "你好—世界": "W_DASH_HALF", "你好--世界": "W_DASH_HALF",
+                 "你好,世界": "W_ASCII_PUNCT_IN_ZH", "中文!": "W_ASCII_PUNCT_IN_ZH",
+                 "真的吗?": "W_ASCII_PUNCT_IN_ZH", "好的 测试": "W_CJK_EXTRA_SPACE"}
+        clean = ("等等……", "你好——世界", "共1,000件", "<color=#fff>测试</color>", "你好{player_name}！",
+                 "Hello, world", "他说：Hello, world", "Wait… —", "Wait...", "v1...v2", "测试<tag>...</tag>",
+                 "好的\n测试", '<a title="甲 乙?—…">测试</a>', "链接：https://example.invalid/甲--乙?x=…",
+                 "链接：https://example.invalid/a...b")
+        for text in (*cases, *clean):
+            with self.subTest(text=text):
+                pack = {"items": [{"uid": "1", "original": text}]}
+                report = qc.check_pack(pack, {"1": text}, ignore_cjk_space=False)
+                self.assertEqual(report["gate"], "PASS")
+                self.assertEqual([w["code"] for w in report["warnings"]], [cases[text]] if text in cases else [])
+
+    def test_ignore_cjk_space_applies_to_both_baselines(self):
+        self.build([dict(original="Ready?", translation="准备 好了?")], "--mode", "review")
+        self.save("out/pack_001_out.json", {"1": "好了 吗?"})
+        report = self.root / "report.json"
+        for flags in ((), ("--ignore-cjk-space",)):
+            with self.subTest(flags=flags):
+                self.cli("qa_check.py", "--packs-dir", self.packs, "--trans-dir", self.out,
+                         "--report", report, "--compare-baseline", *flags)
+                result = self.load(report)
+                self.assertIs(result["options"]["ignore_cjk_space"], bool(flags))
+                expected = {"W_ASCII_PUNCT_IN_ZH": 1}
+                if not flags:
+                    expected["W_CJK_EXTRA_SPACE"] = 1
+                for side in ("baseline", "reviewed"):
+                    self.assertEqual(result["baseline_comparison"][side]["warning_codes"], expected)
+
     def test_flat_extended_and_invalid_payload(self):
         path = self.save("reply.json", {"1": "A"})
         self.assertEqual(qc.parse_translation_payload(path), {"1": "A"})
@@ -724,10 +817,13 @@ class TestMtAutomation(unittest.TestCase):
         self.assertEqual(self.load(report)["overall_gate"], "FAIL")
 
     @staticmethod
-    def response(uid, zh, discoveries=()):
-        content = json.dumps({"translations": {uid: zh}, "discovered_terms": discoveries})
+    def completion(content):
         return {"choices": [{"message": {"content": content}}], "usage": {
             "prompt_tokens": 21, "prompt_tokens_details": {"cached_tokens": 8}, "completion_tokens": 5}}
+
+    @classmethod
+    def response(cls, uid, zh, discoveries=()):
+        return cls.completion(json.dumps({"translations": {uid: zh}, "discovered_terms": discoveries}))
 
     def run_api(self, *args, env=None, replies=(), sleep_fn=None):
         transport = Mock(side_effect=replies)
@@ -743,6 +839,137 @@ class TestMtAutomation(unittest.TestCase):
             for path in self.out.glob("*.json"):
                 self.assertNotIn(value, path.read_text(encoding="utf-8"))
         return code, [call.args[0] for call in transport.call_args_list], log.getvalue()
+
+    @staticmethod
+    def audit_issue(uid):
+        return dict(uid=uid, severity="must_fix", category="mistranslation", issue="方向相反", suggestion="向左转")
+
+    def test_invalid_audit_responses(self):
+        pack = {"items": [{"uid": "1"}]}
+        issue = self.audit_issue("1")
+        with self.assertRaises(ValueError):
+            qc.parse_audit_response('{"checked_count":')
+        with self.assertRaises(ValueError):
+            qc.parse_audit_response("   ")
+        self.assertEqual(
+            qc.parse_audit_response('以下是二审结果：\n```json\n{"checked_count": 1, "findings": []}\n```\n供复核。'),
+            {"checked_count": 1, "findings": []},
+        )
+        # 多代码块回复：前置裸代码块含 {0}、或后置说明代码块含 {0}，以及围栏间出现 {附注} 均不跨块吞并
+        for multi in (
+            '说明：\n```\n{0} 个银币\n```\n```json\n{"checked_count": 1, "findings": []}\n```',
+            '```json\n{"checked_count": 1, "findings": []}\n```\n附注：\n```text\n示例 {0}\n```',
+            '```text\n前文\n```\n{附注}\n```json\n{"checked_count": 1, "findings": []}\n```',
+        ):
+            with self.subTest(multi=multi):
+                self.assertEqual(qc.parse_audit_response(multi), {"checked_count": 1, "findings": []})
+        # 宽容模型附带的无害多余字段，落盘辅助函数按白名单裁剪为标准五字段
+        extra_finding = dict(issue, note="benign-extra")
+        self.assertEqual(qc.validate_audit_pack(pack, {"checked_count": 1, "findings": [extra_finding], "summary": "ok"}), [])
+        self.assertEqual(qc.sanitize_audit_findings([extra_finding]), [issue])
+        for code, objects in {
+            "E_AUDIT_SCHEMA": [[], {"checked_count": 1}, {"checked_count": 1, "findings": {}},
+                               *[dict(checked_count=n, findings=[]) for n in (None, True, 1.0, "1")]],
+            "E_AUDIT_COUNT": [dict(checked_count=0, findings=[])],
+            "E_AUDIT_UID": [dict(checked_count=1, findings=[self.audit_issue(uid)]) for uid in ("9", 1)],
+            "E_AUDIT_FIELD": [dict(checked_count=1, findings=[row]) for row in (
+                dict(issue, severity="minor"), dict(issue, category="other"), dict(issue, issue="  "),
+                dict(issue, suggestion=None), {k: v for k, v in issue.items() if k != "suggestion"})],
+        }.items():
+            for obj in objects:
+                with self.subTest(obj=obj):
+                    self.assertIn(code, {e["code"] for e in qc.validate_audit_pack(pack, obj)})
+
+    def test_audit_dry_run_repair_billing_report_and_resume(self):
+        pack, = self.build([dict(id=101, key="direction", original="Turn left.", translation="向右转"),
+                            dict(id=202, key="greeting", original="Welcome!", translation="欢迎您！")], "--mode", "audit")
+        pack.pop("mode", None)  # 仅 meta 标明模式的包也应走二审协议
+        self.save(self.packs / "pack_001.json", pack)
+        code, requests, plan = self.run_api("--dry-run")
+        self.assertEqual((code, requests), (0, []))
+        self.assertIn("mode=audit", plan)
+        self.assertFalse(self.out.exists())
+
+        polish = dict(uid="202", severity="polish", category="tone", issue="过于正式", suggestion="欢迎！")
+        valid = dict(checked_count=2, findings=[polish, self.audit_issue("101")])
+        noisy_reply = dict(checked_count=2, summary="all checked",
+                           findings=[dict(polish, note="extra-note"), self.audit_issue("101")])
+        env = {"MT_API_KEY": "offline-only"}
+        code, requests, _ = self.run_api("--execute", env=env, replies=[
+            self.completion('{"checked_count":1,"findings":[]}'),
+            self.completion("```json\n" + json.dumps(noisy_reply) + "\n```")])
+        self.assertEqual((code, len(requests)), (0, 2))
+        self.assertIn("E_AUDIT_COUNT", requests[1].data.decode())
+        state = self.load(self.out / "run_manifest.json")["packs"]["pack_001"]
+        self.assertEqual((state["status"], state["retries"], state["http_retries"]), ("passed", 1, 0))
+        self.assertEqual([state[k] for k in ("prompt_tokens", "cached_tokens", "completion_tokens")], [42, 16, 10])
+        self.assertEqual(self.load(self.out / "pack_001_audit.json"), dict(valid, pack_id="pack_001"))
+        summary = self.load(self.out / "audit_summary.json")
+        self.assertEqual([summary[k] for k in ("total_packs", "passed_packs", "checked_count", "must_fix", "polish")],
+                         [1, 1, 2, 1, 1])
+        self.assertEqual(summary["by_category"], {"mistranslation": 1, "tone": 1})
+        self.assertEqual(summary["by_file"], {"demo.json": 2})
+        report = (self.out / "audit_report.md").read_text(encoding="utf-8")
+        _, sections = report.split("## 必改项（must_fix）")
+        hard, soft = sections.split("## 可选润色（polish）")
+        for section, markers in ((hard, ("demo.json", "101", "direction", "Turn left.", "向右转", "mistranslation",
+                                         "方向相反", "向左转")),
+                                 (soft, ("demo.json", "202", "greeting", "Welcome!", "欢迎您！", "tone",
+                                         "过于正式", "欢迎！"))):
+            for marker in ("pack_001", *markers):
+                self.assertIn(marker, section)
+        self.assertNotIn("方向相反", soft)
+        self.assertNotIn("过于正式", hard)
+        self.assertEqual(self.run_api("--execute", env=env)[:2], (0, []))
+        self.assertEqual(self.load(self.out / "audit_summary.json"), summary)
+        self.assertFalse((self.out / "pack_001_out.json").exists())
+        self.assertFalse(list(self.out.glob("discovered_*")))
+
+    def test_legacy_manifest_without_mode_keeps_review_and_resets_audit(self):
+        env = {"MT_API_KEY": "offline-only"}
+        self.build([dict(original="Go.", translation="走。")], "--mode", "review")
+        self.save(self.out / "run_manifest.json", {"packs": {"pack_001": {"status": "passed", "retries": 0}}})
+        # v1.4 遗留清单不含 mode：同为 review 译文任务应跳过不重跑
+        code, requests, _ = self.run_api("--execute", env=env)
+        self.assertEqual((code, requests), (0, []))
+        # 同一包号切到 audit 模式时必须重置并执行
+        self.build([dict(original="Go.", translation="走。")], "--mode", "audit")
+        code, requests, _ = self.run_api("--execute", env=env,
+                                         replies=[self.completion('{"checked_count":1,"findings":[]}')])
+        self.assertEqual((code, len(requests)), (0, 1))
+        self.assertEqual(self.load(self.out / "run_manifest.json")["packs"]["pack_001"]["mode"], "audit")
+
+    def test_offline_audit_aggregation_empty_and_malformed(self):
+        packs = self.build([dict(original="Turn left.", translation="向右"),
+                            dict(original="Stop.", translation="停"),
+                            dict(original="Left", translation="右转", file="menu.json")],
+                           "--mode", "audit", "--max-items", "1")
+        for pack in packs:
+            uid = pack["items"][0]["uid"]
+            findings = [] if uid == "2" else [self.audit_issue(uid)]
+            self.save(self.out / f"{pack['pack_id']}_audit.json",
+                      dict(pack_id=pack["pack_id"], checked_count=1, findings=findings))
+        self.cli("qa_check.py", "--packs-dir", self.packs, "--audit-dir", self.out)
+        for bad_flag in (("--samples-meta", self.root / "samples.meta.json"), ("--allow-partial",), ("--strict-newline",)):
+            self.cli("qa_check.py", "--packs-dir", self.packs, "--audit-dir", self.out, *bad_flag, expected=2)
+        summary = self.load(self.out / "audit_summary.json")
+        self.assertEqual([summary[k] for k in ("total_packs", "passed_packs", "checked_count", "must_fix", "polish")],
+                         [3, 3, 3, 2, 0])
+        self.assertEqual(summary["by_file"], {"demo.json": 1, "menu.json": 1})
+        self.assertEqual(summary["by_category"], {"mistranslation": 2})
+        self.assertFalse(summary["errors"])
+        report = (self.out / "audit_report.md").read_text(encoding="utf-8")
+        for pid in ("pack_001", "pack_003"):
+            self.assertIn(pid, report)
+        (self.out / "pack_003_audit.json").write_text('{"findings":', encoding="utf-8")
+        partial = qc.aggregate_audit(sorted(self.packs.glob("pack_*.json")), self.out)
+        self.assertTrue(partial["errors"])
+        self.assertEqual((partial["passed_packs"], partial["checked_count"], partial["must_fix"]), (2, 2, 1))
+        missing_rec = qc.aggregate_audit(sorted(self.packs.glob("pack_*.json")), self.out,
+                                         records={"pack_001": {"status": "passed"}})
+        self.assertEqual(missing_rec["passed_packs"], 1)
+        self.assertEqual({e["pack_id"] for e in missing_rec["errors"] if e["code"] == "E_AUDIT_STATUS"},
+                         {"pack_002", "pack_003"})
 
     def test_dry_run_default_and_explicit_never_use_transport(self):
         self.build([dict(original="Test")], "--enable-discovery")
@@ -835,8 +1062,12 @@ class TestMtAutomation(unittest.TestCase):
         node = shutil.which("node")
         if not node:
             for marker in ("function extractJsonObject(", "discovered_terms", "validatePack(entry.pack, trans)",
-                           "matched_voices", "本批命中角色声音卡", "JSON.stringify(entry.payload"):
+                           "matched_voices", "本批命中角色声音卡", "JSON.stringify(entry.payload",
+                           "function parseAuditResponse(", "function validateAuditPack(",
+                           "W_ELLIPSIS_STYLE", "W_DASH_HALF", "W_ASCII_PUNCT_IN_ZH", "W_CJK_EXTRA_SPACE",
+                           "optIgnoreCjkSpace", r"```([A-Za-z0-9_-]*)\s*([\s\S]*?)```"):
                 self.assertIn(marker, script)
+            self.assertNotIn("const auditFields", script)
             self.assertEqual(script.count("("), script.count(")"))
             self.assertTrue(script.strip().endswith("})();"))
             return
@@ -900,6 +1131,37 @@ global.URL = {createObjectURL() { return 'blob:test'; }, revokeObjectURL() {}};
     assert.equal(ui.voiceBox.hidden, true);
     assert.equal(ui.discoveryBox.hidden, true);
   }
+  // 校验四项新增中文标点与空格告警及 optIgnoreCjkSpace 开关
+  ui.packList.children[0].onclick();
+  ui.optIgnoreCjkSpace.checked = false;
+  check({'1': '等等...你好--世界,好的 测试{x}'});
+  for (const code of ['W_ELLIPSIS_STYLE', 'W_DASH_HALF', 'W_ASCII_PUNCT_IN_ZH', 'W_CJK_EXTRA_SPACE']) {
+    assert.match(ui.qaIssues.innerHTML, new RegExp(code));
+  }
+  ui.optIgnoreCjkSpace.checked = true;
+  ui.optIgnoreCjkSpace.onchange();
+  assert.doesNotMatch(ui.qaIssues.innerHTML, /W_CJK_EXTRA_SPACE/);
+  // 校验独立二审模式：前置说明代码块剥离、宽容多余字段与白名单裁剪下载
+  const auditFile = {name: 'pack_001.json', text: () => JSON.stringify({
+    pack_id: 'pack_001', mode: 'audit', items: [{uid: '1', original: 'Hi', existing_translation: '嗨'}]
+  })};
+  await ui.packInput.onchange({target:{files:[auditFile]}});
+  ui.replyInput.value = '说明：\n```\n{0} 个银币\n```\n{附注}\n```json\n' + JSON.stringify({
+    checked_count: 1, summary: 'extra-top',
+    findings: [{uid: '1', severity: 'polish', category: 'tone', issue: '略生硬', suggestion: '你好', extra: 'drop'}]
+  }) + '\n```\n附注：\n```text\n示例 {0}\n```';
+  ui.checkBtn.onclick();
+  assert.match(ui.qaIssues.innerHTML, /校验通过/);
+  save({
+    pack_id: 'pack_001', checked_count: 1,
+    findings: [{uid: '1', severity: 'polish', category: 'tone', issue: '略生硬', suggestion: '你好'}]
+  });
+  // 输入防抖期间点击下载保护（entry.qa 清空时不抛错）
+  ui.replyInput.oninput();
+  assert.equal(ui.downloadBtn.disabled, true);
+  download = null;
+  ui.downloadBtn.onclick();
+  assert.equal(download, null);
 })().catch(err => { console.error(err); process.exitCode = 1; });
 """
         result = subprocess.run([node, "-"], input=(harness + script + checks).encode(), capture_output=True)

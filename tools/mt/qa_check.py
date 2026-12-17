@@ -16,6 +16,10 @@
   - W_SLASH_EN_RESIDUAL  去标签后仍有斜杠包裹英文未译残留（如 `/beacon/`）
   - W_STYLE_DELIM_DIFF   成对 `/斜体/` 或 `*强调*` 片段数量与原文不一致
   - W_PUNCT_STYLE        去标签后中文正文残留英文半角直双引号 `"`
+  - W_ELLIPSIS_STYLE     中文正文使用三个句号、半省略号或汉字紧邻英文三点省略号
+  - W_DASH_HALF          中文正文使用半截破折号或汉字紧邻双连字符
+  - W_ASCII_PUNCT_IN_ZH  汉字紧邻半角逗号、叹号或问号
+  - W_CJK_EXTRA_SPACE    两个汉字之间的半角空格（--ignore-cjk-space 可关闭）
   - W_TERM_MISSING       A 档硬术语命中原文但译文未出现任一候选译名
   - W_TERM_COUNT_LOW     A 档硬术语在同一条原文中出现 ≥2 次，但译文主译出现次数少于原文（抓同条一对一错）
   - W_TERM_SLASH_FMT     原文以 `/term/` 斜杠形式出现 N 次且术语主译带斜杠，但译文带斜杠译名不足 N 次
@@ -49,23 +53,164 @@ SLASH_EN_RE = re.compile(r"(?<![A-Za-z0-9_:/])/([A-Za-z][A-Za-z0-9' -]{1,32})/(?
 SLASH_SPAN_RE = re.compile(r"(?<![A-Za-z0-9_:/])/(?!\s)[^/\r\n]{1,64}(?<!\s)/(?![A-Za-z0-9_/])")
 STAR_SPAN_RE = re.compile(r"(?<!\*)\*(?!\s)[^*\r\n]{1,64}(?<!\s)\*(?!\*)")
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
-CODE_FENCE_RE = re.compile(r"```(?:json)?\s*(\{[\s\S]*\})\s*```", re.IGNORECASE)
+ELLIPSIS_RE = re.compile(rf"。。。|(?<!…)…(?!…)|{CJK_RE.pattern}\.\.\.|\.\.\.{CJK_RE.pattern}")
+DASH_RE = re.compile(rf"(?<!—)—(?!—)|{CJK_RE.pattern}--|--{CJK_RE.pattern}")
+ASCII_PUNCT_RE = re.compile(rf"{CJK_RE.pattern}[,!?]|[,!?]{CJK_RE.pattern}")
+CJK_SPACE_RE = re.compile(rf"{CJK_RE.pattern} {CJK_RE.pattern}")
+CODE_FENCE_RE = re.compile(r"```([A-Za-z0-9_-]*)\s*([\s\S]*?)```")
 
 
-def parse_response(raw: str) -> tuple[dict[str, str], list]:
-    """解析扁平译文或附带可选术语发现的响应；术语不参与译文 QA。"""
+AUDIT_CATEGORIES = ("mistranslation", "omission", "term", "tone", "punctuation", "format", "truncation")
+AUDIT_SECTIONS = {"must_fix": "必改项", "polish": "可选润色"}
+AUDIT_FINDING_FIELDS = ("uid", "severity", "category", "issue", "suggestion")
+
+
+def sanitize_audit_findings(findings: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """按标准五字段白名单裁剪 findings，落盘前剔除模型附带的无害多余字段。"""
+    return [{field: finding[field] for field in AUDIT_FINDING_FIELDS} for finding in findings]
+
+
+def pack_paths(packs_dir: Path, index: dict[str, Any]) -> list[Path]:
+    """以本轮清单为准，避免把旧包或回传结果当成输入。"""
+    if "packs" in index:
+        ids = [p["pack_id"] for p in index["packs"]]
+        if any(not isinstance(pid, str) or not re.fullmatch(r"pack_[0-9]+", pid) for pid in ids) or len(set(ids)) != len(ids):
+            raise ValueError("无效的切包清单")
+        return [packs_dir / f"{pid}.json" for pid in ids]
+    return sorted((p for p in packs_dir.glob("pack_*.json") if re.fullmatch(r"pack_[0-9]+", p.stem)),
+                  key=lambda p: int(p.stem[5:]))
+
+
+def _load_json_payload(raw: str, empty_msg: str) -> Any:
     raw = raw.lstrip("\ufeff").strip()
     if not raw:
-        raise ValueError("译文文件为空")
-    m = CODE_FENCE_RE.search(raw)
-    if m:
-        raw = m.group(1)
-    elif not raw.startswith("["):
+        raise ValueError(empty_msg)
+    fences = [
+        body.strip()
+        for lang, body in CODE_FENCE_RE.findall(raw)
+        if lang.lower() == "json" or (lang == "" and body.strip().startswith("{"))
+    ]
+    if fences:
+        last_err: ValueError | None = None
+        for candidate in fences:
+            try:
+                return json.loads(candidate)
+            except ValueError as exc:
+                last_err = exc
+        raise last_err  # type: ignore[misc]
+    if not raw.startswith("["):
         first = raw.find("{")
         last = raw.rfind("}")
         if first != -1 and last > first:
             raw = raw[first : last + 1]
-    obj = json.loads(raw)
+    return json.loads(raw)
+
+
+def parse_audit_response(raw: str) -> Any:
+    return _load_json_payload(raw, "二审回复为空")
+
+
+def validate_audit_pack(pack: dict[str, Any], obj: Any) -> list[dict[str, str]]:
+    """二审只回报问题，不要求每个 uid 都有 finding。"""
+    if (not isinstance(obj, dict) or type(obj.get("checked_count")) is not int
+            or not isinstance(obj.get("findings"), list)):
+        return [{"code": "E_AUDIT_SCHEMA", "uid": "*", "detail": "须返回含整数 checked_count 和数组 findings 的对象"}]
+    if "pack_id" in obj and obj["pack_id"] != pack.get("pack_id"):
+        return [{"code": "E_AUDIT_SCHEMA", "uid": "*", "detail": "pack_id 与当前包不符"}]
+
+    errors = []
+    count = len(pack["items"])
+    if obj["checked_count"] != count:
+        errors.append({"code": "E_AUDIT_COUNT", "uid": "*", "detail": f"请检查全部 {count} 条，checked_count 应为 {count}"})
+    expected = {str(item["uid"]) for item in pack["items"]}
+    for i, finding in enumerate(obj["findings"]):
+        if not isinstance(finding, dict):
+            errors.append({"code": "E_AUDIT_FIELD", "uid": "*", "detail": f"findings[{i}] 必须是对象"})
+            continue
+        uid = finding.get("uid")
+        if not isinstance(uid, str) or uid not in expected:
+            errors.append({"code": "E_AUDIT_UID", "uid": str(uid), "detail": f"findings[{i}] 的 uid 不属于本包"})
+            continue
+        if (not isinstance(finding.get("severity"), str) or finding["severity"] not in AUDIT_SECTIONS
+                or finding.get("category") not in AUDIT_CATEGORIES
+                or not isinstance(finding.get("issue"), str) or not finding["issue"].strip()
+                or not isinstance(finding.get("suggestion"), str)):
+            errors.append({"code": "E_AUDIT_FIELD", "uid": uid,
+                           "detail": f"findings[{i}] 须使用规定的 severity 和 category，填写非空 issue 与字符串 suggestion"})
+    return errors
+
+
+def _audit_entry(pid: str, item: dict[str, Any], finding: dict[str, str]) -> str:
+    # 缩进代码块保留原始换行与游戏标签，避免将模型回复当作 Markdown 渲染。
+    fields = (("文件", item.get("file", "")), ("uid", finding["uid"]), ("key", item.get("key", "")),
+              ("原文", item.get("original", "")), ("现译", item.get("existing_translation", "")),
+              ("问题", finding["issue"]), ("建议", finding["suggestion"]))
+    body = "\n".join(f"{label}：{value}" for label, value in fields)
+    return f"### {pid} · {finding['category']}\n\n" + "\n".join("    " + line for line in body.splitlines())
+
+
+def aggregate_audit(pack_files: list[Path], audit_dir: Path, records: dict | None = None) -> dict[str, Any]:
+    """网页端与 API 共用；缺失、未通过或协议不符的包不计入审条数。"""
+    sections: dict[str, list[str]] = {severity: [] for severity in AUDIT_SECTIONS}
+    by_category: Counter[str] = Counter()
+    by_file: Counter[str] = Counter()
+    errors = []
+    total = passed = checked = 0
+    for path in pack_files:
+        pid = path.stem
+        pack = json.loads(path.read_text(encoding="utf-8-sig"))
+        if (pack.get("mode") or pack.get("meta", {}).get("mode")) != "audit":
+            continue
+        total += 1
+        if pack.setdefault("pack_id", pid) != pid:
+            raise ValueError(f"{pid} 切包 ID 与文件名不符")
+        if records is not None:
+            status = (records.get(pid) or {}).get("status")
+            if status != "passed":
+                errors.append({"pack_id": pid, "code": "E_AUDIT_STATUS", "detail": str(status or "missing")})
+                continue
+        try:
+            result = parse_audit_response((audit_dir / f"{pid}_audit.json").read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            errors.append({"pack_id": pid, "code": "E_AUDIT_MISSING", "detail": "缺少二审结果"})
+            continue
+        except ValueError:
+            errors.append({"pack_id": pid, "code": "E_AUDIT_SCHEMA", "detail": "无法解析二审 JSON"})
+            continue
+        issues = validate_audit_pack(pack, result)
+        if issues:
+            errors.extend({"pack_id": pid, **issue} for issue in issues)
+            continue
+        passed += 1
+        checked += result["checked_count"]
+        items = {str(item["uid"]): item for item in pack["items"]}
+        for finding in result["findings"]:
+            item = items[finding["uid"]]
+            by_category[finding["category"]] += 1
+            by_file[str(item.get("file") or "")] += 1
+            sections[finding["severity"]].append(_audit_entry(pid, item, finding))
+
+    if not total:
+        raise ValueError("未找到独立二审包")
+    summary = {
+        "total_packs": total, "passed_packs": passed, "checked_count": checked,
+        "must_fix": len(sections["must_fix"]), "polish": len(sections["polish"]),
+        "by_category": dict(by_category), "by_file": dict(by_file), "errors": errors,
+    }
+    lines = ["# 独立二审报告", f"通过 {passed}/{total} 包，共审 {checked} 条。"]
+    if errors:
+        lines.append("> 未通过的包不计入下列结果，详见 audit_summary.json 的 errors。")
+    for severity, title in AUDIT_SECTIONS.items():
+        lines.append(f"## {title}（{severity}） · {summary[severity]} 条")
+        lines.extend(sections[severity] or ["无。"])
+    (audit_dir / "audit_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    (audit_dir / "audit_report.md").write_text("\n\n".join(lines) + "\n", encoding="utf-8")
+    return summary
+
+
+def parse_response(raw: str) -> tuple[dict[str, str], list]:
+    """解析扁平译文或附带可选术语发现的响应；术语不参与译文 QA。"""
+    obj = _load_json_payload(raw, "译文文件为空")
     if not isinstance(obj, dict):
         raise ValueError('译文 JSON 顶层必须是对象 {"uid": "译文"}')
     if "translations" not in obj and "discovered_terms" not in obj:
@@ -99,11 +244,12 @@ def br_count(cnt: Counter[str]) -> int:
 
 
 def strip_marks(text: str) -> str:
-    return MARK_RE.sub(" ", text or "")
+    # 用制表符保留分词边界，避免把标签两边的汉字误判为夹有半角空格。
+    return MARK_RE.sub("\t", text or "")
 
 
 def strip_marks_and_urls(text: str) -> str:
-    return URL_RE.sub(" ", strip_marks(text))
+    return URL_RE.sub("\t", strip_marks(text))
 
 
 def get_translation_options(term_entry: dict[str, Any]) -> tuple[list[str], bool]:
@@ -202,6 +348,7 @@ def check_pack(
     trans_map: dict[str, str],
     strict_newline: bool = False,
     check_context_terms: bool = False,
+    ignore_cjk_space: bool = False,
 ) -> dict[str, Any]:
     items = pack.get("items") or []
     matched_terms = pack.get("matched_terms") or []
@@ -339,15 +486,18 @@ def check_pack(
                 }
             )
 
-        # 去标签后的中文正文中若残留半角直双引号，提醒清理（常见于旧机翻底稿）
-        if CJK_RE.search(zh_clean) and '"' in zh_clean:
-            warnings.append(
-                {
-                    "code": "W_PUNCT_STYLE",
-                    "uid": uid,
-                    "detail": '中文译文去标签后残留英文半角直双引号 `"`，建议统一为中文全角引号“”',
-                }
-            )
+        if CJK_RE.search(zh_clean):
+            if '"' in zh_clean:
+                warnings.append({"code": "W_PUNCT_STYLE", "uid": uid,
+                                 "detail": '中文译文去标签后残留英文半角直双引号 `"`，建议统一为中文全角引号“”'})
+            if ELLIPSIS_RE.search(zh_clean):
+                warnings.append({"code": "W_ELLIPSIS_STYLE", "uid": uid, "detail": "中文省略号建议使用完整的……"})
+            if DASH_RE.search(zh_clean):
+                warnings.append({"code": "W_DASH_HALF", "uid": uid, "detail": "请核对半截破折号或双连字符，中文破折号为——"})
+            if ASCII_PUNCT_RE.search(zh_clean):
+                warnings.append({"code": "W_ASCII_PUNCT_IN_ZH", "uid": uid, "detail": "汉字紧邻半角逗号、叹号或问号"})
+            if not ignore_cjk_space and CJK_SPACE_RE.search(zh_clean):
+                warnings.append({"code": "W_CJK_EXTRA_SPACE", "uid": uid, "detail": "汉字之间疑似多余的半角空格"})
 
         for t in matched_terms:
             tier = t.get("tier", "strict")
@@ -505,6 +655,7 @@ def build_baseline_comparison(
     merged_trans: dict[str, str],
     strict_newline: bool,
     check_context_terms: bool,
+    ignore_cjk_space: bool = False,
 ) -> dict[str, Any]:
     """用完全相同的 QA 参数评测各包内置原译（existing_translation），与试校结果做同口径对照。"""
     base_reports: list[dict[str, Any]] = []
@@ -528,6 +679,7 @@ def build_baseline_comparison(
             base_map,
             strict_newline=strict_newline,
             check_context_terms=check_context_terms,
+            ignore_cjk_space=ignore_cjk_space,
         )
         base_reports.append(base_rep)
 
@@ -607,7 +759,8 @@ def render_diff_markdown(
     lines: list[str] = [
         "# 同口径试校 QA 与逐条对照",
         "",
-        f"> 检验参数（原译与试校稿完全一致）：`strict_newline={options['strict_newline']}`、`check_context_terms={options['check_context_terms']}`",
+        f"> 检验参数（原译与试校稿完全一致）：`strict_newline={options['strict_newline']}`、`check_context_terms={options['check_context_terms']}`、"
+        f"`ignore_cjk_space={options.get('ignore_cjk_space', False)}`",
         "",
         "## 1. 同口径 QA 总览",
         "",
@@ -694,10 +847,13 @@ def render_diff_markdown(
 def main() -> int:
     parser = argparse.ArgumentParser(description="对 AI 翻译/试校结果执行本地确定性 QA 硬门禁并可选导出 ParaTranz 初稿 JSON。")
     parser.add_argument("--packs-dir", required=True, type=Path, help="build_web_packs.py 输出的包目录")
-    parser.add_argument("--trans-dir", required=True, type=Path, help="译文 JSON 目录（命名为 pack_001_out.json 或 pack_001.json）")
-    parser.add_argument("--report", required=True, type=Path, help="QA 汇总报告 JSON 输出路径")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--trans-dir", type=Path, help="译文 JSON 目录（命名为 pack_001_out.json 或 pack_001.json）")
+    source.add_argument("--audit-dir", type=Path, help="校验 pack_*_audit.json，在同目录写出二审汇总和报告")
+    parser.add_argument("--report", type=Path, help="译文 QA 汇总报告 JSON 输出路径（--trans-dir 必填）")
     parser.add_argument("--strict-newline", action="store_true", help="将换行符与 <br> 差异也升级为硬错误 FAIL（做原译 vs 试校对比时务必两端保持同口径）")
     parser.add_argument("--check-context-terms", action="store_true", help="连同 B 档语境参考术语一并做告警检查（默认仅查 A 档硬术语，避免叙事假阳性）")
+    parser.add_argument("--ignore-cjk-space", action="store_true", help="不提示汉字之间的半角空格")
     parser.add_argument("--compare-baseline", action="store_true", help="使用完全相同的 QA 参数同时评测 pack_*.json 内置原译基线，输出同口径对照与改写统计")
     parser.add_argument("--render-diff", type=Path, default=None, help="可选：自动生成同口径 Markdown 逐条对照报告（会自动启用 --compare-baseline）")
     parser.add_argument("--audit-guide", type=Path, default=None, help="可选：核验风格指南 SHA-256 与切包封签是否一致（防切包后倒灌改指南）")
@@ -707,6 +863,32 @@ def main() -> int:
     parser.add_argument("--export-pz", type=Path, default=None, help="可选：所有已检验包 PASS 时，按文件导出 ParaTranz 格式 JSON 目录")
     parser.add_argument("--export-stage", type=int, default=1, choices=(0, 1), help="导出 ParaTranz JSON 的 stage（仅允许 0 或 1，默认 1）")
     args = parser.parse_args()
+
+    if args.audit_dir is not None:
+        if (args.export_pz or args.report or args.render_diff or args.compare_baseline
+                or args.audit_guide or args.samples_meta or args.allow_partial or args.propagate_dups
+                or args.strict_newline or args.check_context_terms or args.ignore_cjk_space):
+            parser.error("--audit-dir 仅汇总二审结果，不支持译文 QA、对照、指南审计或导出参数")
+        if not args.audit_dir.is_dir():
+            parser.error("--audit-dir 须指向已有的二审结果目录")
+        try:
+            index_path = args.packs_dir / "index.json"
+            index = json.loads(index_path.read_text(encoding="utf-8-sig")) if index_path.exists() else {}
+            summary = aggregate_audit(pack_paths(args.packs_dir, index), args.audit_dir)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"二审汇总失败：{exc}", file=sys.stderr)
+            return 1
+        print(f"二审通过 {summary['passed_packs']}/{summary['total_packs']} 包，共审 {summary['checked_count']} 条，"
+              f"必改 {summary['must_fix']} 条，可选润色 {summary['polish']} 条。详见 {args.audit_dir / 'audit_summary.json'}")
+        return 2 if summary["errors"] else 0
+    if not args.report:
+        parser.error("--trans-dir 需要同时指定 --report")
+
+    qa_options = {
+        "strict_newline": args.strict_newline,
+        "check_context_terms": args.check_context_terms,
+        "ignore_cjk_space": args.ignore_cjk_space,
+    }
 
     pack_files = sorted(args.packs_dir.glob("pack_*.json"))
     if not pack_files:
@@ -768,12 +950,7 @@ def main() -> int:
                 else:
                     # 主条目未提交时不能回退到重复项自带的译文，由 QA 报 E_MISSING_ID。
                     trans_map.pop(uid, None)
-        pack_reports[report_index] = check_pack(
-            pack,
-            trans_map,
-            strict_newline=args.strict_newline,
-            check_context_terms=args.check_context_terms,
-        )
+        pack_reports[report_index] = check_pack(pack, trans_map, **qa_options)
         for item in pack.get("items") or []:
             uid = str(item["uid"])
             if uid in trans_map:
@@ -792,8 +969,7 @@ def main() -> int:
             exported_files = export_paratranz_files(loaded_packs, merged_trans, args.export_pz, args.export_stage)
 
     options_dict = {
-        "strict_newline": args.strict_newline,
-        "check_context_terms": args.check_context_terms,
+        **qa_options,
         "allow_partial": args.allow_partial,
         "propagate_dups": args.propagate_dups,
     }
@@ -810,8 +986,7 @@ def main() -> int:
             loaded_packs=loaded_packs,
             reviewed_reports=valid_reports,
             merged_trans=merged_trans,
-            strict_newline=args.strict_newline,
-            check_context_terms=args.check_context_terms,
+            **qa_options,
         )
 
     summary_report: dict[str, Any] = {
@@ -848,7 +1023,7 @@ def main() -> int:
         args.render_diff.write_text(diff_md, encoding="utf-8")
 
     print(
-        f"QA 门禁结论：{overall}（strict_newline={args.strict_newline}, check_context_terms={args.check_context_terms}）\n"
+        f"QA 门禁结论：{overall}（strict_newline={args.strict_newline}, check_context_terms={args.check_context_terms}, ignore_cjk_space={args.ignore_cjk_space}）\n"
         f"  已检包数：{len(pack_reports)} | 缺包：{len(missing_packs)} | FAIL 包：{len(fail_packs)}\n"
         f"  硬错误总数：{total_errors} | 警告总数：{total_warnings}\n"
         f"  详细报告：{args.report}"

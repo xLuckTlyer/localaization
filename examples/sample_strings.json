@@ -12,7 +12,7 @@
     "id": 1002,
     "key": "EVT_DESERT_CROSSING_01",
     "original": "The ash-wind scours the ridge as your outriders return from the Salt Wastes. \"No water ahead, captain,\" the scout rasps, wiping grit from his goggles.",
-    "translation": "灰风刮过山脊，前哨斥候自盐碱荒原折返。“前方无水，队长，”斥候沙哑道，抹去护目镜上的砂砾。",
+    "translation": "灰风刮过山脊，前哨斥候自盐碱荒原折返。“队长，前方无水。”斥候沙哑道，抹去护目镜上的砂砾。",
     "stage": 5,
     "context": "Event / narrative",
     "file": "events_release.json"

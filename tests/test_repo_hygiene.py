@@ -72,7 +72,7 @@ class RepoHygiene(unittest.TestCase):
         forbidden = re.compile('|'.join(map(re.escape, terms)), re.I)
         exempt = blacklist_lines()
         this_file = Path(__file__).resolve()
-        for path in self.tracked:
+        for path in self.sources:
             name = path.relative_to(ROOT).as_posix()
             data = path.read_bytes()
             text = data.decode('utf-16' if data.startswith((b'\xff\xfe', b'\xfe\xff')) else 'utf-8-sig', 'replace')

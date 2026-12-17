@@ -7,10 +7,10 @@
 | 快照盘点 | [tools/mt/inspect_pz_snapshot.py](mt/inspect_pz_snapshot.py) | 统计文件、阶段、换行与引号 | Py |
 | 专名与声线 | [tools/mt/prescan_entities.py](mt/prescan_entities.py) | 筛选隐性定译和角色对白 | Py |
 | 风格抽样 | [tools/mt/extract_style_samples.py](mt/extract_style_samples.py) | 生成已校样本和盲测清单 | Py |
-| 切包 | [tools/mt/build_web_packs.py](mt/build_web_packs.py) | 按指南、术语与上下文生成批次 | Py |
-| 离线工作台 | [tools/mt/web_workbench.html](mt/web_workbench.html) | 逐包交换提示词与译文 | 浏览器 |
-| 批量翻译 | [tools/mt/run_mt_api.py](mt/run_mt_api.py) | 预演或提交模型批次、维护跨批台账 | Py；执行需模型服务 |
-| 译文 QA | [tools/mt/qa_check.py](mt/qa_check.py) | 比较基线、审计指南并生成差异 | Py |
+| 切包 | [tools/mt/build_web_packs.py](mt/build_web_packs.py) | 按指南、术语与上下文生成翻译/试校/独立二审批次 | Py |
+| 离线工作台 | [tools/mt/web_workbench.html](mt/web_workbench.html) | 逐包交换提示词、译文与独立二审结果 | 浏览器 |
+| 批量翻译 | [tools/mt/run_mt_api.py](mt/run_mt_api.py) | 预演或提交翻译/二审批次、维护跨批台账 | Py；执行需模型服务 |
+| 译文 QA | [tools/mt/qa_check.py](mt/qa_check.py) | 校验译文与标点、审计指南、汇总二审报告 | Py |
 | ParaTranz | [tools/paratranz/tools/Invoke-Paratranz.ps1](paratranz/tools/Invoke-Paratranz.ps1) | 读取公告与快照，预演或执行授权更新 | PS；按接口需令牌 |
 | 后台截图 | [tools/utils/capture_window.py](utils/capture_window.py) | 按标题抓取指定窗口 | Windows、Py、Pillow |
 | 打包 | [tools/release/New-ReleasePackage.ps1](release/New-ReleasePackage.ps1) | 生成发布补丁包 | PS |

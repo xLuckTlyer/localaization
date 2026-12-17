@@ -11,6 +11,7 @@
     --warn: #f59e0b; --err: #ef4444; --btn: #0284c7; --btn-hover: #0369a1;
   }
   * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; font-family: "Microsoft YaHei", "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); }
   header { padding: 14px 20px; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; background: var(--panel-2); }
   header h1 { margin: 0; font-size: 17px; font-weight: 600; }
@@ -116,22 +117,23 @@
     </div>
   </section>
 
-  <!-- 右栏：贴回译文 + 实时校验 + 导出 -->
+  <!-- 右栏：贴回结果 + 实时校验 + 导出 -->
   <section class="card">
     <div class="card-head">
-      <span>贴回 AI 回复 & 实时硬门禁校验</span>
+      <span id="replyTitle">贴回 AI 回复 & 实时硬门禁校验</span>
       <div class="toolbar">
         <button id="checkBtn" class="sec" disabled>立即校验</button>
         <button id="downloadBtn" class="ok" disabled>下载译文 JSON</button>
       </div>
     </div>
     <div class="card-body">
-      <div class="opt-bar">
+      <div class="opt-bar" id="translationOptions">
         <label><input id="optStrictNewline" type="checkbox" checked /> 严格换行（不一致/丢段判 FAIL）</label>
         <label><input id="optCheckContext" type="checkbox" /> 连查 B 档语境术语</label>
+        <label><input id="optIgnoreCjkSpace" type="checkbox" /> 忽略汉字间空格告警</label>
       </div>
       <textarea id="replyInput" rows="9" placeholder="把 Gemini 网页端返回的 JSON 回复（带不带 ```json 代码块都可以）整段粘贴到这里…"></textarea>
-      <div id="qaSummary" class="hint">粘贴后自动提取 JSON 并校验：ID 完整性、空译文、占位符/标签、换行、斜杠/星号格式、英文残留、数字与术语。</div>
+      <div id="qaSummary" class="hint">粘贴后自动提取 JSON 并校验：ID 完整性、空译文、占位符/标签、换行、斜杠/星号格式、中文标点/空格、英文残留、数字与术语。</div>
       <div id="discoveryBox" class="hint" hidden></div>
       <div id="qaIssues" style="display:flex;flex-direction:column;gap:6px;"></div>
       <div id="inlineEditor" style="display:flex;flex-direction:column;gap:8px;"></div>
@@ -151,6 +153,10 @@
   const SLASH_SPAN_RE = /(?<![A-Za-z0-9_:/])\/(?!\s)[^/\r\n]{1,64}(?<!\s)\/(?![A-Za-z0-9_/])/g;
   const STAR_SPAN_RE = /(?<!\*)\*(?!\s)[^*\r\n]{1,64}(?<!\s)\*(?!\*)/g;
   const CJK_RE = /[\u4e00-\u9fff]/;
+  const ELLIPSIS_RE = /。。。|(?<!…)…(?!…)|[\u4e00-\u9fff]\.\.\.|\.\.\.[\u4e00-\u9fff]/;
+  const DASH_RE = /(?<!—)—(?!—)|[\u4e00-\u9fff]--|--[\u4e00-\u9fff]/;
+  const ASCII_PUNCT_RE = /[\u4e00-\u9fff][,!?]|[,!?][\u4e00-\u9fff]/;
+  const CJK_SPACE_RE = /[\u4e00-\u9fff] [\u4e00-\u9fff]/;
 
   const packs = [];
   let activeIdx = -1;
@@ -180,7 +186,7 @@
   }
 
   function stripMarksAndUrls(str) {
-    return (str || '').replace(MARK_RE, ' ').replace(URL_RE, ' ');
+    return (str || '').replace(MARK_RE, '\t').replace(URL_RE, '\t');
   }
 
   function sameCounter(a, b) {
@@ -189,16 +195,38 @@
     return ka.every(k => a[k] === b[k]);
   }
 
+  const CODE_FENCE_RE = /```([A-Za-z0-9_-]*)\s*([\s\S]*?)```/g;
+
+  function parseJsonPayload(raw, emptyMsg) {
+    let text = (raw || '').replace(/^\ufeff/, '').trim();
+    if (!text) throw new Error(emptyMsg);
+    const fences = [...text.matchAll(CODE_FENCE_RE)]
+      .map(([, lang, body]) => [lang.toLowerCase(), body.trim()])
+      .filter(([lang, body]) => lang === 'json' || (lang === '' && body.startsWith('{')))
+      .map(([, body]) => body);
+    if (fences.length) {
+      let lastErr;
+      for (const candidate of fences) {
+        try {
+          return JSON.parse(candidate);
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      throw lastErr;
+    }
+    if (!text.startsWith('[')) {
+      const first = text.indexOf('{');
+      const last = text.lastIndexOf('}');
+      if (first !== -1 && last > first) text = text.slice(first, last + 1);
+    }
+    return JSON.parse(text);
+  }
+
   function extractJsonObject(text) {
     const raw = (text || '').trim();
     if (!raw) return null;
-    const fence = raw.match(/```(?:json)?\s*(\{[\s\S]*\})\s*```/i);
-    let candidate = fence ? fence[1] : raw;
-    if (!fence && !raw.startsWith('[')) {
-      const i = candidate.indexOf('{'), j = candidate.lastIndexOf('}');
-      if (i !== -1 && j > i) candidate = candidate.slice(i, j + 1);
-    }
-    const obj = JSON.parse(candidate);
+    const obj = parseJsonPayload(raw, '译文为空');
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
       throw new Error('顶层必须是 JSON 对象');
     }
@@ -214,6 +242,52 @@
     return { translations: obj, discovered_terms: null };
   }
 
+  const auditCategories = new Set(['mistranslation', 'omission', 'term', 'tone', 'punctuation', 'format', 'truncation']);
+  const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+  function parseAuditResponse(raw) {
+    return parseJsonPayload(raw, '二审回复为空');
+  }
+
+  function validateAuditPack(pack, obj) {
+    const errors = [];
+    const fail = (code, detail, uid = '*') => errors.push({ code, uid, detail });
+    if (!isObject(obj) || !Number.isInteger(obj.checked_count) || !Array.isArray(obj.findings)) {
+      fail('E_AUDIT_SCHEMA', '须返回含整数 checked_count 和数组 findings 的对象');
+      return errors;
+    }
+    if ('pack_id' in obj && obj.pack_id !== pack.pack_id) {
+      fail('E_AUDIT_SCHEMA', `pack_id 与当前批次 ${pack.pack_id} 不符`);
+      return errors;
+    }
+    if (obj.checked_count !== pack.items.length) {
+      fail('E_AUDIT_COUNT', `请检查全部 ${pack.items.length} 条，checked_count 应为 ${pack.items.length}`);
+    }
+    if (!obj.findings.length) return errors;
+    const expected = new Set(pack.items.map(item => String(item.uid)));
+    obj.findings.forEach((finding, index) => {
+      const path = `findings[${index}]`;
+      if (!isObject(finding)) {
+        fail('E_AUDIT_FIELD', `${path} 必须是对象`);
+        return;
+      }
+      const { uid, severity, category, issue, suggestion } = finding;
+      if (typeof uid !== 'string' || !expected.has(uid)) {
+        fail('E_AUDIT_UID', `${path}.uid 必须是本批已有的字符串 ID`, typeof uid === 'string' ? uid : String(uid));
+        return;
+      }
+      const invalid = [];
+      if (severity !== 'must_fix' && severity !== 'polish') invalid.push('severity');
+      if (!auditCategories.has(category)) invalid.push('category');
+      if (typeof issue !== 'string' || !issue.trim()) invalid.push('issue');
+      if (typeof suggestion !== 'string') invalid.push('suggestion');
+      if (invalid.length) {
+        fail('E_AUDIT_FIELD', `${path} 字段不符合二审格式：${invalid.join('、')}`, uid);
+      }
+    });
+    return errors;
+  }
+
   function escapeRegExp(s) {
     return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   }
@@ -221,6 +295,7 @@
   function validatePack(pack, trans) {
     const strictNewline = $('optStrictNewline').checked;
     const checkContext = $('optCheckContext').checked;
+    const ignoreCjkSpace = $('optIgnoreCjkSpace').checked;
     const errors = [], warnings = [];
     const expected = pack.items.map(x => String(x.uid));
     const expectedSet = new Set(expected);
@@ -308,8 +383,22 @@
         warnings.push({ uid, code: 'W_STYLE_DELIM_DIFF', detail: `成对星号 *...* 片段数不一致：原文 ${ostCnt} vs 译文 ${zstCnt}` });
       }
 
-      if (CJK_RE.test(zhClean) && zhClean.includes('"')) {
-        warnings.push({ uid, code: 'W_PUNCT_STYLE', detail: '中文译文去标签后残留英文半角直双引号 `"`，建议改用中文全角引号“”' });
+      if (CJK_RE.test(zhClean)) {
+        if (zhClean.includes('"')) {
+          warnings.push({ uid, code: 'W_PUNCT_STYLE', detail: '中文译文去标签后残留英文半角直双引号 `"`，建议改用中文全角引号“”' });
+        }
+        if (ELLIPSIS_RE.test(zhClean)) {
+          warnings.push({ uid, code: 'W_ELLIPSIS_STYLE', detail: '中文省略号建议使用完整的……' });
+        }
+        if (DASH_RE.test(zhClean)) {
+          warnings.push({ uid, code: 'W_DASH_HALF', detail: '请核对半截破折号或双连字符，中文破折号为——' });
+        }
+        if (ASCII_PUNCT_RE.test(zhClean)) {
+          warnings.push({ uid, code: 'W_ASCII_PUNCT_IN_ZH', detail: '汉字紧邻半角逗号、叹号或问号' });
+        }
+        if (!ignoreCjkSpace && CJK_SPACE_RE.test(zhClean)) {
+          warnings.push({ uid, code: 'W_CJK_EXTRA_SPACE', detail: '汉字之间疑似多余的半角空格' });
+        }
       }
 
       for (const t of (pack.matched_terms || [])) {
@@ -362,15 +451,15 @@
     packs.forEach((entry, idx) => {
       const div = document.createElement('div');
       div.className = 'pack-item' + (idx === activeIdx ? ' active' : '');
-      let badge = '<span class="badge b-wait">待译</span>';
+      let badge = `<span class="badge b-wait">${entry.audit ? '待审' : '待译'}</span>`;
       if (entry.qa) {
         if (entry.qa.gate === 'FAIL') badge = `<span class="badge b-fail">FAIL (${entry.qa.errors.length})</span>`;
         else if (entry.qa.warnings.length > 0) badge = `<span class="badge b-warn">PASS / 告警 ${entry.qa.warnings.length}</span>`;
         else badge = '<span class="badge b-pass">PASS</span>';
       }
       const m = entry.pack.meta || {};
-      div.innerHTML = `<div class="pack-title"><span>${entry.pack.pack_id}</span>${badge}</div>
-        <div class="pack-meta">${m.item_count || entry.pack.items.length} 条 · ${m.word_count || 0} 词 · 术语 ${m.matched_term_count || 0}</div>`;
+      div.innerHTML = `<div class="pack-title"><span>${escapeHtml(entry.pack.pack_id)}</span>${badge}</div>
+        <div class="pack-meta">${entry.audit ? '独立二审 · ' : ''}${entry.pack.items.length} 条 · ${escapeHtml(m.word_count || 0)} 词 · 术语 ${escapeHtml(m.matched_term_count || 0)}</div>`;
       div.onclick = () => selectPack(idx);
       list.appendChild(div);
     });
@@ -381,9 +470,14 @@
     const entry = packs[idx];
     const p = entry.pack;
     const m = p.meta || {};
-    $('midTitle').textContent = `当前批次：${p.pack_id}`;
-    $('stItems').textContent = `${m.item_count || p.items.length} 条 / ${m.word_count || 0} 词`;
-    $('stTokens').textContent = `${m.matched_term_count || 0} 条 / ~${m.est_input_tokens_full || 0} (Gem ~${m.est_input_tokens_gem || 0})`;
+    const { audit } = entry;
+    $('midTitle').textContent = `${audit ? '独立二审模式' : '当前批次'}：${p.pack_id}`;
+    $('replyTitle').textContent = audit ? '贴回二审结果 & 实时格式校验' : '贴回 AI 回复 & 实时硬门禁校验';
+    $('translationOptions').hidden = audit;
+    $('downloadBtn').textContent = audit ? '下载二审 JSON' : '下载译文 JSON';
+    $('stItems').textContent = `${p.items.length} 条 / ${m.word_count || 0} 词`;
+    const gemEstimate = audit ? '' : ` (Gem ~${m.est_input_tokens_gem || 0})`;
+    $('stTokens').textContent = `${m.matched_term_count || 0} 条 / ~${m.est_input_tokens_full || 0}${gemEstimate}`;
     const termBox = $('termBox');
     if (p.matched_terms && p.matched_terms.length) {
       termBox.innerHTML = p.matched_terms.map(t => {
@@ -404,10 +498,10 @@
     }).join('') : '';
     $('promptPreview').value = p.prompt_full || '';
     $('replyInput').value = entry.rawReply || '';
-    $('copyFullBtn').disabled = false;
-    $('copyGemBtn').disabled = false;
+    $('copyFullBtn').disabled = !p.prompt_full;
+    $('copyGemBtn').hidden = audit;
+    $('copyGemBtn').disabled = audit || !p.prompt_gem_body;
     $('checkBtn').disabled = false;
-    renderPackList();
     runCheck(false);
   }
 
@@ -415,7 +509,32 @@
     return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
+  function showAuditResult(entry, reply) {
+    const errors = validateAuditPack(entry.pack, reply);
+    entry.qa = { gate: errors.length ? 'FAIL' : 'PASS', errors, warnings: [] };
+    if (errors.length) {
+      $('qaSummary').textContent = `二审格式 FAIL（${errors.length} 处错误，请修改上方 JSON）`;
+      $('qaIssues').innerHTML = errors.map(e =>
+        `<div class="issue"><b>[${e.code}]</b> uid=<code>${escapeHtml(e.uid)}</code>：${escapeHtml(e.detail)}</div>`
+      ).join('');
+      return;
+    }
+    const { checked_count, findings } = reply;
+    const cleanFindings = findings.map(({ uid, severity, category, issue, suggestion }) => ({
+      uid, severity, category, issue, suggestion,
+    }));
+    entry.payload = { pack_id: entry.pack.pack_id, checked_count, findings: cleanFindings };
+    let mustFix = 0;
+    for (const finding of cleanFindings) {
+      if (finding.severity === 'must_fix') mustFix++;
+    }
+    $('qaSummary').textContent = `二审格式 PASS · 已检查 ${checked_count} 条 · 必改（must_fix）${mustFix} 条 · 可选润色（polish）${cleanFindings.length - mustFix} 条`;
+    $('qaIssues').innerHTML = '<div class="issue ok">二审 JSON 格式校验通过，可直接下载并按标准五字段裁剪落盘。</div>';
+    $('downloadBtn').disabled = false;
+  }
+
   function runCheck(showToastMsg = false) {
+    clearTimeout(debounceTimer);
     if (activeIdx < 0) return;
     const entry = packs[activeIdx];
     entry.rawReply = $('replyInput').value;
@@ -428,23 +547,31 @@
     discoveryBox.hidden = true;
     discoveryBox.innerHTML = '';
     entry.payload = null;
+    $('downloadBtn').disabled = true;
     if (!entry.rawReply.trim()) {
       entry.qa = null;
-      $('downloadBtn').disabled = true;
-      $('qaSummary').textContent = '等待粘贴 Gemini 回复…';
+      $('qaSummary').textContent = entry.audit
+        ? `等待粘贴二审 JSON。checked_count 应为 ${entry.pack.items.length}；无问题时 findings 填 []。`
+        : '等待粘贴 Gemini 回复…';
       renderPackList();
       return;
     }
 
     let reply;
     try {
-      reply = extractJsonObject(entry.rawReply);
+      reply = entry.audit ? parseAuditResponse(entry.rawReply) : extractJsonObject(entry.rawReply);
     } catch (e) {
       entry.qa = { gate: 'FAIL', errors: [{ uid: '*', code: 'E_JSON', detail: e.message }], warnings: [] };
-      $('downloadBtn').disabled = true;
       $('qaSummary').innerHTML = '<span style="color:#f87171;">JSON 解析失败</span>';
       issuesEl.innerHTML = `<div class="issue">[E_JSON] ${escapeHtml(e.message)}</div>`;
       renderPackList();
+      return;
+    }
+
+    if (entry.audit) {
+      showAuditResult(entry, reply);
+      renderPackList();
+      if (showToastMsg) toast(entry.qa.gate === 'PASS' ? '二审格式校验通过！' : `存在 ${entry.qa.errors.length} 处格式错误`);
       return;
     }
 
@@ -510,16 +637,23 @@
   $('packInput').onchange = async e => {
     const files = Array.from(e.target.files || []).sort((a, b) => a.name.localeCompare(b.name));
     if (!files.length) return;
-    packs.length = 0;
+    const imported = [];
     for (const f of files) {
       try {
-        const obj = JSON.parse(await f.text());
-        if (obj && Array.isArray(obj.items)) packs.push({ pack: obj, rawReply: '', payload: null, qa: null });
+        const pack = JSON.parse(await f.text());
+        if (!Array.isArray(pack?.items) || typeof pack.pack_id !== 'string' || !pack.pack_id.trim()) {
+          toast(`跳过无效文件 ${f.name}`);
+          continue;
+        }
+        const audit = (pack.mode || pack.meta?.mode || 'translate') === 'audit';
+        imported.push({ pack, audit, rawReply: '', payload: null, qa: null });
       } catch (err) {
         toast(`跳过无效文件 ${f.name}`);
       }
     }
-    if (packs.length) {
+    if (imported.length) {
+      packs.length = 0;
+      packs.push(...imported);
       selectPack(0);
       toast(`已导入 ${packs.length} 个提示词包`);
     }
@@ -552,24 +686,30 @@
   $('checkBtn').onclick = () => runCheck(true);
   $('optStrictNewline').onchange = () => runCheck(false);
   $('optCheckContext').onchange = () => runCheck(false);
+  $('optIgnoreCjkSpace').onchange = () => runCheck(false);
   let debounceTimer;
   $('replyInput').oninput = () => {
+    if (activeIdx < 0) return;
     clearTimeout(debounceTimer);
+    const entry = packs[activeIdx];
+    entry.rawReply = $('replyInput').value;
+    entry.payload = null;
+    entry.qa = null;
     $('downloadBtn').disabled = true;
     debounceTimer = setTimeout(() => runCheck(false), 350);
   };
   $('downloadBtn').onclick = () => {
     if (activeIdx < 0) return;
     const entry = packs[activeIdx];
-    if (!entry.payload || entry.qa.gate !== 'PASS') return;
+    if (!entry.payload || entry.qa?.gate !== 'PASS') return;
     const blob = new Blob([JSON.stringify(entry.payload, null, 2)], { type: 'application/json;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${entry.pack.pack_id}_out.json`;
+    a.download = `${entry.pack.pack_id}_${entry.audit ? 'audit' : 'out'}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    toast(`已下载 ${entry.pack.pack_id}_out.json`);
+    toast(`已下载 ${a.download}`);
   };
 })();
 </script>

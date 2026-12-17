@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""按切包顺序执行 MT 请求、QA 返修与滚动锁表；默认仅在本地预览。"""
+"""按切包顺序执行翻译或审校请求与 QA 返修，仅翻译时滚动锁表；默认仅在本地预览。"""
 
 from __future__ import annotations
 
@@ -149,18 +149,14 @@ def term_key(en: str) -> str:
     return en.strip().strip("/").strip().casefold()
 
 
+def _pack_mode(pack: Row) -> str:
+    return pack.get("mode") or pack.get("meta", {}).get("mode") or "translate"
+
+
 def load_inputs(args: argparse.Namespace) -> tuple[list[Path], dict[str, Row]]:
     index_path = args.packs_dir / "index.json"
     index = packs.load_json(index_path) if index_path.exists() else {}
-    if "packs" in index:
-        # 以本次切包清单为准，避免把目录里旧批次的残留包一并发送。
-        ids = [p["pack_id"] for p in index["packs"]]
-        if len(set(ids)) != len(ids) or any(not re.fullmatch(r"pack_[0-9]+", pid) for pid in ids):
-            raise ValueError("无效的切包清单")
-        files = [args.packs_dir / f"{pid}.json" for pid in ids]
-    else:
-        files = sorted((p for p in args.packs_dir.glob("pack_*.json")
-                        if re.fullmatch(r"pack_[0-9]+", p.stem)), key=packs.natural_sort_key)
+    files = qa_check.pack_paths(args.packs_dir, index)
 
     official: dict[str, Row] = {}
 
@@ -175,7 +171,9 @@ def load_inputs(args: argparse.Namespace) -> tuple[list[Path], dict[str, Row]]:
     else:
         # 旧包没有完整术语表。先收齐所有包的切片，避免后续包中的官方词被提前锁定。
         for path in files:
-            protect(packs.load_json(path).get("matched_terms", []))
+            pack = packs.load_json(path)
+            if _pack_mode(pack) != "audit":
+                protect(pack.get("matched_terms", []))
     return files, official
 
 
@@ -191,7 +189,7 @@ def build_messages(pack: Row, locked: dict[str, Row]) -> tuple[str, str, int]:
         raise ValueError("切包提示词与动态正文不一致")
     system = full[:-len(body)]
     hits = []
-    if locked:
+    if locked and _pack_mode(pack) != "audit":
         originals = "\n".join(it["original"] for it in pack["items"]).casefold()
         for name, row in locked.items():
             if name in originals and first_uid(pack, name):
@@ -279,6 +277,7 @@ def execute_pack(args: argparse.Namespace, pack: Row, system: str, user: str, ke
     record.pop("error", None)
     for field in ("retries", "http_retries", "prompt_tokens", "cached_tokens", "completion_tokens"):
         record.setdefault(field, 0)
+    audit = _pack_mode(pack) == "audit"
     prompt = user
     for attempt in range(args.max_retries + 1):
         if attempt:
@@ -298,21 +297,38 @@ def execute_pack(args: argparse.Namespace, pack: Row, system: str, user: str, ke
         except (AttributeError, KeyError, IndexError, TypeError, ValueError):
             record["error"] = "invalid_provider_response"
             return []
-        try:
-            translations, proposed = qa_check.parse_response(raw)
-        except ValueError as exc:
-            translations, proposed = {}, []
-            errors = [{"uid": "*", "code": "E_PARSE", "detail": str(exc)}]
+        if audit:
+            proposed = []
+            try:
+                result = qa_check.parse_audit_response(raw)
+            except ValueError as exc:
+                errors = [{"uid": "*", "code": "E_AUDIT_SCHEMA", "detail": str(exc)}]
+            else:
+                errors = qa_check.validate_audit_pack(pack, result)
+            if not errors:
+                save_json(args.out_dir / f"{pack['pack_id']}_audit.json", {
+                    "pack_id": pack["pack_id"],
+                    "checked_count": result["checked_count"],
+                    "findings": qa_check.sanitize_audit_findings(result["findings"]),
+                })
         else:
-            errors = qa_check.check_pack(pack, translations, strict_newline=args.strict_newline)["errors"]
+            try:
+                translations, proposed = qa_check.parse_response(raw)
+            except ValueError as exc:
+                translations, proposed = {}, []
+                errors = [{"uid": "*", "code": "E_PARSE", "detail": str(exc)}]
+            else:
+                errors = qa_check.check_pack(pack, translations, strict_newline=args.strict_newline)["errors"]
+            if not errors or attempt == args.max_retries:
+                payload = {"translations": translations, "discovered_terms": proposed} if proposed else translations
+                save_json(args.out_dir / f"{pack['pack_id']}_out.json", payload)
         if not errors or attempt == args.max_retries:
-            payload = {"translations": translations, "discovered_terms": proposed} if proposed else translations
-            save_json(args.out_dir / f"{pack['pack_id']}_out.json", payload)
             record["status"] = "rework_needed" if errors else "passed"
             if errors:
-                for err in errors:
-                    for field in ("uid", "detail"):
-                        err[field] = err[field].replace(key, "[REDACTED]")
+                if key:
+                    for err in errors:
+                        for field in ("uid", "detail"):
+                            err[field] = err[field].replace(key, "[REDACTED]")
                 record["errors"] = errors
             return proposed
         prompt = (user + "\n\n### 上次回复\n" + raw + "\n\n### QA 返修\n请逐项修正以下硬错误，按原协议重新输出完整 JSON：\n"
@@ -335,23 +351,41 @@ def run(args: argparse.Namespace, transport: Transport, sleep_fn: Callable[[floa
     manifest_path = args.out_dir / "run_manifest.json"
     registry_path = args.out_dir / "discovered_registry.json"
     manifest = packs.load_json(manifest_path) if manifest_path.exists() else {"packs": {}}
-    registry = packs.load_json(registry_path) if registry_path.exists() else {"entries": [], "conflicts": []}
-    locked = {term_key(row["en"]): row for row in registry["entries"] if term_key(row["en"]) not in official}
-    occurrences = {term_key(row["en"]): row for row in registry.setdefault("official_occurrences", [])}
+    registry = None
+    locked: dict[str, Row] = {}
+    audit_files: list[Path] = []
     failed = False
     for path in files:
         pack = packs.load_json(path)
         pid = pack.setdefault("pack_id", path.stem)
         if pid != path.stem or not pack["items"]:
             raise ValueError("切包 ID 或内容不合法")
+        mode = _pack_mode(pack)
+        audit = mode == "audit"
+        if audit:
+            audit_files.append(path)
+        elif registry is None:
+            registry = packs.load_json(registry_path) if registry_path.exists() else {"entries": [], "conflicts": []}
+            locked = {term_key(row["en"]): row for row in registry["entries"] if term_key(row["en"]) not in official}
+            occurrences = {term_key(row["en"]): row for row in registry.setdefault("official_occurrences", [])}
         record = manifest["packs"].setdefault(pid, {})
+        prev_mode = record.get("mode")
+        # 旧清单无 mode（可能是 translate 或 review），仅与 audit 冲突；已记录 mode 时切换任务须重置。
+        if (prev_mode is None and audit) or (prev_mode is not None and prev_mode != mode):
+            record = manifest["packs"][pid] = {"mode": mode}
+        else:
+            record.setdefault("mode", mode)
         skip = record.get("status") == "passed"
         system, user, hits = build_messages(pack, locked)
         meta = pack.get("meta", {})
         est_out = meta.get("est_output_tokens")
         if est_out is None:
-            est_out = round(sum(packs.word_count(i["original"]) for i in pack["items"]) * 1.7 + len(pack["items"]) * 12)
-        print(f"{pid} {'skip (passed)' if skip else 'pending'} items={len(pack['items'])} "
+            if audit:
+                # 仅返回问题项：与切包一致，按约 10% 条目有问题、每项约 90 token 粗估。
+                est_out = 16 + round(len(pack["items"]) * 0.1 * 90)
+            else:
+                est_out = round(sum(packs.word_count(i["original"]) for i in pack["items"]) * 1.7 + len(pack["items"]) * 12)
+        print(f"{pid} {'skip (passed)' if skip else 'pending'} mode={mode} items={len(pack['items'])} "
               f"terms={len(pack.get('matched_terms', []))} voices={meta.get('voice_count', 0)} registry={hits} "
               f"estimated tokens: system={packs.estimate_tokens(system)} user={packs.estimate_tokens(user)} output={est_out}")
         if skip:
@@ -364,18 +398,24 @@ def run(args: argparse.Namespace, transport: Transport, sleep_fn: Callable[[floa
             return 1
         args.out_dir.mkdir(parents=True, exist_ok=True)
         proposed = execute_pack(args, pack, system, user, key, transport, record, sleep_fn)
-        if record["status"] == "passed":
+        if record["status"] != "passed":
+            failed = True
+        elif not audit:
             register_discoveries(pack, proposed, registry, official, locked, occurrences)
             save_json(registry_path, registry)
-        else:
-            failed = True
         save_json(manifest_path, manifest)
         print(f"{pid} {record['status']} retries={record['retries']} http_retries={record['http_retries']} "
               f"{record.get('error', '')}".rstrip())
-    if args.execute:
+    if args.execute and registry is not None:
         if not registry_path.exists():
             save_json(registry_path, registry)
         export_review(args.out_dir, locked, registry["conflicts"])
+    if args.execute and audit_files:
+        summary = qa_check.aggregate_audit(audit_files, args.out_dir, manifest["packs"])
+        print(f"audit passed={summary['passed_packs']}/{summary['total_packs']} checked_count={summary['checked_count']} "
+              f"must_fix={summary['must_fix']} polish={summary['polish']}")
+        if summary["errors"]:
+            failed = True
     return int(failed)
 
 

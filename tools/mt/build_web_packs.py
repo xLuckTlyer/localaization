@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 """待译/未校对词条切批 + 分级动态术语切片 + 格式标记扫描 + Token 估算器。
 
-支持双模式：
+支持三种模式：
   - --mode translate（默认）：面向无译文或弃用旧占位稿的纯翻译任务；
   - --mode review：面向已有初稿/现译的“试校模式”，附带现译并要求克制审校、
-    重点排查隐蔽语义错误并避免无谓改写。
+    重点排查隐蔽语义错误并避免无谓改写；
+  - --mode audit：独立审读现译，仅列出必改项与可选润色，不交付整批译文。
 
 核心能力：
   - 支持直接读取单文件、多分页文件（如 s*.json）或目录并按 ID 去重；
@@ -45,6 +46,15 @@ PAREN_NOTE_RE = re.compile(r"\s*[\(（][^\)）]*[\)）]")
 UI_NOTE_RE = re.compile(r"(?i)(?:^|[\s,;/、，；])(?:ui|hud|menu|button|ui用|界面|菜单|按钮|按键|控件)(?:$|[\s,;/、，；])")
 UI_FILE_RE = re.compile(r"(?i)(?:^|[/_-])(ui|hud|menu|tooltip|tooltips|tutorial|tutorials|achievement|achievements|dictionary|airlocalization|interface|strings_ui)")
 DEFAULT_GROUP_RE = re.compile(r"^([A-Za-z0-9]+_[A-Za-z0-9-]{4,})_")
+
+POLISH_BASELINE = """## 通用中文润色基线（仅作参考）
+- 官方公告和项目风格指南始终优先于本基线，例如窄 UI 指定使用半角括号或半角省略号时从其规定。
+- 中文正文用全角标点；按 GB/T 15834，引号外双内单、嵌套交替；跨段引文每段开头加前引号，仅末段末尾加后引号。
+- 省略号用“……”，破折号用“——”，不用“…”“—”或“。。。”；英文连字符按语义处理，不机械替换为破折号。
+- 仅在明确表达敬意时用“您”，普通 you 用“你”或省略。
+- 按钮和选项省去句尾的“了”；不影响原意时，省去多余的 my/your、a 对应的“我的/你的”“一个”及“们”“被”。
+- 英文长句按意群拆分，多用动词，少用连串的名词和“的”。
+- 中文与占位符、富文本标签之间不额外加空格；相邻变量间保留必要的分隔空格。"""
 
 
 def load_json(path: Path) -> Any:
@@ -136,6 +146,21 @@ def load_strings_multi(paths: list[Path]) -> list[dict[str, Any]]:
                 seen_fallback.add(fb)
             merged.append(row)
     return merged
+
+
+def load_drafts(directory: Path) -> dict[str, str]:
+    if __package__:
+        from .qa_check import parse_translation_payload
+    else:
+        from qa_check import parse_translation_payload
+
+    files = [path for path in sorted(directory.glob("pack_*_out.json"), key=natural_sort_key) if path.is_file()]
+    if not files:
+        raise ValueError(f"--drafts-dir 目录中未找到 pack_*_out.json：{directory}")
+    drafts: dict[str, str] = {}
+    for path in files:
+        drafts.update(parse_translation_payload(path))
+    return drafts
 
 
 def build_file_map(files_path: Path | None) -> dict[int, str]:
@@ -471,11 +496,17 @@ def build_prompt_texts(
     announcements: str = "",
     matched_voices: list[dict[str, Any]] | None = None,
     enable_discovery: bool = False,
+    polish_baseline: bool | None = None,
 ) -> tuple[str, str]:
     strict_terms = [t for t in matched_terms if t.get("tier") == "strict"]
     context_terms = [t for t in matched_terms if t.get("tier") != "strict"]
 
-    if enable_discovery:
+    if mode == "audit":
+        output_rule = (
+            f'仅输出一个合法 JSON 对象，顶层仅含 `checked_count`（整数，必须等于本批总条数 {len(items)}）和 `findings`（数组）。'
+            f'只列有问题的条目，无问题时输出 `{{"checked_count": {len(items)}, "findings": []}}`。'
+        )
+    elif enable_discovery:
         output_rule = (
             "1. **仅输出一个合法的 JSON 对象**，顶层仅含 `translations` 和 `discovered_terms`，不要附加解释或报告。"
             "`translations` 以本批每条 `uid` 字符串为键，以最终简体中文译文字符串为值。"
@@ -487,7 +518,19 @@ def build_prompt_texts(
     else:
         output_rule = "1. **仅输出一个合法的 JSON 对象**（用 ```json ... ``` 包裹），键为下方的 `uid` 字符串，值为对应的简体中文译文。"
 
-    if mode == "review":
+    if mode == "audit":
+        role_desc = "你是一名独立二审校对员，负责核查游戏英译简中稿。只报告有依据的问题，不重译整批文本。"
+        header = f"## 独立二审批次：`{pack_id}`（共 {len(items)} 条）"
+        protocol = [
+            "### 审校要求与输出协议",
+            "1. 逐条对照 `original` 与 `existing_translation`（现译），结合 `file`、`key`、`context` 及角色声音判断语境。原文相同的条目也须分别检查。",
+            "2. `must_fix`（必改）：错译、漏译、人物关系或归属译反、动作方向或否定颠倒、数字错误、硬术语不符、明确违反项目规范、占位符或标签损坏、换行丢失、文本截断等硬伤。",
+            "3. `polish`（可选润色）：语义正确但有明显翻译腔、语序生硬或无意重复。保留有意的口吻和重复，不因个人偏好改写准确自然的表达。",
+            "4. `findings` 每项仅含五个字符串字段：`uid`（本批原样字符串）、`severity`（must_fix 或 polish）、`category`（mistranslation、omission、term、tone、punctuation、format、truncation 之一）、`issue`（非空，说明具体问题和依据）、`suggestion`（最小修改建议）。",
+            "5. 不输出完整译文表、额外字段或 JSON 之外的说明。",
+        ]
+    elif mode == "review":
+        role_desc = "你是一名资深游戏本地化主校，请严格遵循以下《本地化风格指南》逐条审校本批英译简中稿。"
         header = f"## 试校批次：`{pack_id}`（共 {len(items)} 条，审校模式）"
         protocol = [
             "### 审校输出协议（硬规则，务必严格遵守）",
@@ -500,6 +543,7 @@ def build_prompt_texts(
             "5. 数字（金额、次数、属性、天数等）必须忠于原文，不可增删。",
         ]
     else:
+        role_desc = "你是一名专业游戏本地化译者，请严格遵循以下《本地化风格指南》完成本批英译简中任务。"
         header = f"## 翻译批次：`{pack_id}`（共 {len(items)} 条）"
         protocol = [
             "### 输出协议（硬规则，务必严格遵守）",
@@ -511,7 +555,7 @@ def build_prompt_texts(
         ]
 
     body_lines: list[str] = [header, "", *protocol, ""]
-    if any("dup_of" in item for item in items):
+    if mode != "audit" and any("dup_of" in item for item in items):
         body_lines.extend([
             "`dup_of` 指向原文首次出现的 `uid`。请复用该条译文；若首条在其他批次且不可见，请按本条原文处理。"
             "本批每个 `uid` 仍须分别输出完整译文，不得以引用代替，不要补写其他批次的 `uid`。",
@@ -554,7 +598,9 @@ def build_prompt_texts(
             entry["context"] = it["context"]
         if it.get("marks"):
             entry["preserve_marks"] = it["marks"]
-        if (mode == "review" or include_draft_hint) and it.get("existing_translation"):
+        if mode == "audit":
+            entry["existing_translation"] = it["existing_translation"]
+        elif (mode == "review" or include_draft_hint) and it.get("existing_translation"):
             entry["existing_draft"] = it["existing_translation"]
         payload_items.append(entry)
 
@@ -563,7 +609,9 @@ def build_prompt_texts(
     body_lines.append(json.dumps(payload_items, ensure_ascii=False, indent=2))
     body_lines.append("```")
     body_lines.append("")
-    if enable_discovery:
+    if mode == "audit":
+        body_lines.append(output_rule)
+    elif enable_discovery:
         body_lines.append(
             '请严格按 `{"translations": {"<uid>": "<简体中文译文>"}, "discovered_terms": '
             '[{"en": "<原文>", "zh": "<本批译法>", "type": "proper_noun", "note": "<说明>"}]}` 输出结果 JSON：'
@@ -572,19 +620,18 @@ def build_prompt_texts(
         body_lines.append("请严格按 `{\"<uid>\": \"<简体中文译文>\"}` 输出结果 JSON：")
 
     gem_body = "\n".join(body_lines)
-    role_desc = (
-        "你是一名资深游戏本地化主校，请严格遵循以下《本地化风格指南》逐条审校本批英译简中稿。"
-        if mode == "review"
-        else "你是一名专业游戏本地化译者，请严格遵循以下《本地化风格指南》完成本批英译简中任务。"
-    )
 
     fixed = [role_desc]
     if announcements:
         fixed.append("## 官方公告\n\n官方公告硬规则优先级高于样本归纳。\n\n" + announcements)
     if style_guide.strip():
         fixed.append(style_guide.strip())
-    else:
+    elif mode != "audit":
         fixed[0] += "请确保语义准确、术语一致且保留全部格式标记。"
+    if polish_baseline is None:
+        polish_baseline = not style_guide.strip()
+    if polish_baseline:
+        fixed.append(POLISH_BASELINE)
     separator = "\n\n---\n\n" if len(fixed) > 1 else "\n\n"
     full_prompt = separator.join([*fixed, gem_body])
 
@@ -704,12 +751,18 @@ def main() -> int:
     parser.add_argument("--files", type=Path, default=None, help="可选：ParaTranz 文件列表 JSON（files.json）")
     parser.add_argument("--terms", nargs="*", default=[], help="可选：一个或多个 ParaTranz 术语分页 JSON（支持通配符）")
     parser.add_argument("--style-guide", type=Path, default=None, help="可选：风格指南 Markdown 文件路径")
+    baseline = parser.add_mutually_exclusive_group()
+    baseline.add_argument("--polish-baseline", action="store_true", help="加入通用中文润色基线（未指定 --style-guide 时默认开启）")
+    baseline.add_argument("--no-polish-baseline", dest="polish_baseline", action="store_false", help="关闭通用中文润色基线")
+    parser.set_defaults(polish_baseline=None)
     parser.add_argument("--announcements", type=Path, help="官方公告（ParaTranz JSON 或 Markdown），优先于风格指南")
     parser.add_argument("--extra-terms", action="append", type=Path, help="补充术语（可重复）：预扫描的 matched_from_confirmed 或发现登记表的 entries")
     parser.add_argument("--voices", type=Path, help="角色声音卡 JSON 数组，按本批原文、key 和上下文匹配")
-    parser.add_argument("--dedup", action="store_true", help="标记选中条目中重复的原文，要求复用首条译文并输出所有 uid")
-    parser.add_argument("--enable-discovery", action="store_true", help="要求返回 translations 和 discovered_terms，另在索引中保留官方术语清单")
-    parser.add_argument("--mode", choices=("translate", "review"), default="translate", help="工作模式：translate=全新翻译（默认），review=附带现译进行试校/纠错")
+    parser.add_argument("--dedup", action="store_true", help="标记选中条目中重复的原文，要求复用首条译文并输出所有 uid（audit 模式忽略）")
+    parser.add_argument("--enable-discovery", action="store_true", help="要求返回 translations 和 discovered_terms，另在索引中保留官方术语清单（audit 模式忽略）")
+    parser.add_argument("--mode", choices=("translate", "review", "audit"), default="translate", help="工作模式：translate=全新翻译（默认），review=附带现译进行试校/纠错，audit=独立二审，仅报告问题")
+    parser.add_argument("--drafts-dir", type=Path, help="按自然序读取 pack_*_out.json，按 uid 覆盖快照现译，未命中时沿用快照")
+    parser.add_argument("--include-empty-drafts", action="store_true", help="audit 模式也纳入空白现译（默认跳过）")
     parser.add_argument("--target-stages", default="0,1,2", help="纳入处理范围的 stage 列表，逗号分隔（默认 0,1,2，跳过已校对 stage>=5）")
     parser.add_argument("--file-filter", default="", help="可选：只处理文件名匹配此子串/正则的词条")
     parser.add_argument("--key-filter", default="", help="可选：只处理 key 匹配此子串/正则的词条（如按事件 ID 精准抽取整组事件）")
@@ -723,6 +776,17 @@ def main() -> int:
     parser.add_argument("--include-ui-terms-in-narrative", action="store_true", help="即使在非 UI 叙事文件中也把 note 标为 UI 的术语放入 B 档参考（默认过滤防误伤）")
     parser.add_argument("--out-dir", required=True, type=Path, help="输出目录")
     args = parser.parse_args()
+    if args.mode == "audit":
+        args.enable_discovery = False
+        args.dedup = False
+    if args.polish_baseline is None:
+        args.polish_baseline = args.style_guide is None
+    if args.drafts_dir and not args.drafts_dir.is_dir():
+        parser.error("--drafts-dir 必须指向现有目录")
+    try:
+        drafts = load_drafts(args.drafts_dir) if args.drafts_dir else {}
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.max_items is None:
         args.max_items = 40 if args.enable_discovery else 25
 
@@ -747,6 +811,9 @@ def main() -> int:
             "style_guide_sha256": hashlib.sha256(guide_bytes).hexdigest(),
             "style_guide_mtime_utc": guide_mtime,
         }
+    fixed_meta["polish_baseline"] = args.polish_baseline
+    if args.drafts_dir:
+        fixed_meta["drafts_source"] = args.drafts_dir.resolve().name
     if args.announcements:
         fixed_meta["announcements_sha256"] = hashlib.sha256(announcements.encode("utf-8")).hexdigest()
     if args.enable_discovery:
@@ -762,8 +829,12 @@ def main() -> int:
     else:
         group_re = DEFAULT_GROUP_RE
 
+    skipped_empty_drafts = 0
     filtered: list[dict[str, Any]] = []
     for idx, row in enumerate(raw_items, 1):
+        uid = str(row.get("id")) if row.get("id") is not None else f"row_{idx:05d}"
+        if uid in drafts:
+            row["translation"] = drafts[uid]
         try:
             stage = int(row.get("stage", 0) or 0)
         except (TypeError, ValueError):
@@ -776,12 +847,15 @@ def main() -> int:
         fname = resolve_file_name(row, file_map)
         if file_re and not file_re.search(fname):
             continue
-        uid = str(row.get("id")) if row.get("id") is not None else f"row_{idx:05d}"
         key_str = str(row.get("key") or uid)
         if key_re and not key_re.search(key_str):
             continue
         existing_trans = str(row.get("translation") or "")
-        if existing_trans.strip() == orig.strip():
+        if args.mode == "audit":
+            if not args.include_empty_drafts and not existing_trans.strip():
+                skipped_empty_drafts += 1
+                continue
+        elif existing_trans.strip() == orig.strip():
             existing_trans = ""
         filtered.append(
             {
@@ -798,6 +872,8 @@ def main() -> int:
             }
         )
 
+    if args.mode == "audit":
+        print(f"独立二审模式：跳过空白现译 {skipped_empty_drafts} 条。")
     if not filtered:
         print(f"错误：未筛选出满足 target-stages={sorted(target_stages)} 的待处理条目。", file=sys.stderr)
         return 1
@@ -805,6 +881,10 @@ def main() -> int:
     total_eligible = len(filtered)
     total_eligible_words = sum(x["words"] for x in filtered)
     chosen = select_pilot_subset(filtered, args.limit_items, args.sample_mode)
+    if args.drafts_dir:
+        draft_hits = sum(1 for item in chosen if item["uid"] in drafts)
+        snapshot_fallbacks = len(chosen) - draft_hits
+        print(f"初稿覆盖（--drafts-dir）：命中 {draft_hits} 条，沿用快照 {snapshot_fallbacks} 条。")
     if args.dedup:
         mark_duplicates(chosen)
     chunks = chunk_items(chosen, max_items=args.max_items, max_words=args.max_words, group_re=group_re)
@@ -834,11 +914,16 @@ def main() -> int:
             announcements=announcements,
             matched_voices=matched_voices,
             enable_discovery=args.enable_discovery,
+            polish_baseline=args.polish_baseline,
         )
         words_sum = sum(x["words"] for x in chunk)
         est_in_full = estimate_tokens(prompt_full)
         est_in_gem = estimate_tokens(prompt_gem)
-        est_out = int(round(words_sum * 1.7 + len(chunk) * 12))
+        if args.mode == "audit":
+            # 稀疏报告：固定 JSON 开销，假设约一成条目有问题，每项含短说明和修改建议。
+            est_out = 16 + round(len(chunk) * 0.1 * 90)
+        else:
+            est_out = int(round(words_sum * 1.7 + len(chunk) * 12))
         total_in_full += est_in_full
         total_in_gem += est_in_gem
         total_out_est += est_out
@@ -851,6 +936,7 @@ def main() -> int:
             "mode": args.mode,
             "pack_id": pack_id,
             "meta": {
+                "mode": args.mode,
                 "item_count": len(chunk),
                 "word_count": words_sum,
                 "files": sorted({x["file"] for x in chunk}),
@@ -895,6 +981,7 @@ def main() -> int:
         **({"official_terms": official_index} if official_index is not None else {}),
         "summary": {
             "input_files": len(string_paths),
+            **({"skipped_empty_drafts": skipped_empty_drafts} if args.mode == "audit" else {}),
             "eligible_items": total_eligible,
             "eligible_words": total_eligible_words,
             "selected_items": len(chosen),

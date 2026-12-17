@@ -1,4 +1,4 @@
-# AI 辅助翻译与定点试校工具套件 v1.4
+# AI 辅助翻译与定点试校工具套件 v1.5
 
 本目录提供一套零第三方依赖、默认离线的脚本工具（仅 API 执行器可显式联网），用于把 ParaTranz 导出的词条与术语表串成**防跑偏、可审计**的五步闭环：
 **① 公告与快照盘点 → ② 预扫、隔离结果 → ③ 阶段 A 盲抽、定稿，阶段 B 切包 → ④ 翻译或试校 → ⑤ 同口径 QA、盲测审计与导出**。
@@ -12,11 +12,11 @@
 | `inspect_pz_snapshot.py` | **只读盘点**：直接读取分页 `s*.json` + `files.json` + `terms*.json`，统计按文件 × `stage` 的条数、词数与格式健康度（换行全丢率 / 半角直引号率 / 英文照搬率），区分早期机翻底稿与人工在审稿，并列出可直接用于 `--key-filter` 的完整事件候选清单 |
 | `extract_style_samples.py` | 从已校对成品（默认 `stage >= 5`）按短/中/长与**文件体量平方根加权**分层抽样（支持直接读取多分页 `s*.json`、自动去重、样本带 `id`，动态生成匹配已覆盖文体与标记的提示词），同时写出配套 `*.meta.json` 抽样清单供下游盲测审计 |
 | `prescan_entities.py` | 从已校短条反查定译，预扫目标专名、抽取角色对白样本并生成声音卡模板 |
-| `build_web_packs.py` | 筛选待译/待校词条（支持直接读取多分页 `s*.json`、`--mode translate\|review`、按 `stage`/文件名/`--key-filter` 过滤），**默认保留 `key` 并保护同事件/同前缀逻辑组不腰斩**，按 A 档硬术语 / B 档语境参考术语分级动态注入（豁免 `/专名/` 斜杠术语），自动封签 `style_guide_sha256` 与切包时间，扫描多引擎占位符/标签并估算 Token |
-| `run_mt_api.py` | 默认零联网预演；授权执行时支持 OpenAI 兼容接口与 Gemini、逐包 QA 返修、断点续跑和滚动锁表 |
-| `qa_check.py` | 本地确定性 QA 硬门禁与审计器：校验 ID 覆盖、空译文、多引擎占位符/富文本标签（`<<...>>`、`%var%`、`{...}`、`%s`、`<tag>`、`[tag]`、`\\n`）多重集合计数、换行、数字、连续英文及 `/english/` 残留、成对 `/斜体/` 与 `*强调*`、中文直引号，以及多选译名/同条多次计数/多处斜杠计数；支持 **`--compare-baseline` 一键同口径对照原译**、**`--render-diff` 自动生成对照 Markdown**、**`--audit-guide` + `--samples-meta` 核验盲测隔离（抓切包后改指南与样本外 ID 越界引用）**，通过后可按文件导出 ParaTranz 初稿 JSON |
-| `web_workbench.html` | 单文件离线 HTML 协作工作台：双击即用（不联网、零插件），加载 `pack_*.json` 一键复制给网页端 AI，贴回译文实时校验（含严格换行、B 档开关、A/B 档徽章与核心 QA 规则）并下载结果 JSON |
-| `test_mt_tools.py` | 纯离线单元测试脚本（`python test_mt_tools.py`），覆盖预扫、声音卡、公告、跨包传播、模拟 API 返修与锁表、盘点、多分页自然序加载、去重加权抽样、事件分组与 `key` 保留、斜杠专名 A 档分级、多引擎标签/残英文/多处斜杠 QA、一键同口径对照及盲测审计（含篡改指南与样本外 ID 负例） |
+| `build_web_packs.py` | 筛选待译/待校词条（支持直接读取多分页 `s*.json`、`--mode translate\|review\|audit`、按 `stage`/文件名/`--key-filter` 过滤），**默认保留 `key` 并保护同事件/同前缀逻辑组不腰斩**，按 A 档硬术语 / B 档语境参考术语分级动态注入（豁免 `/专名/` 斜杠术语），自动封签 `style_guide_sha256` 与切包时间，扫描多引擎占位符/标签并估算 Token |
+| `run_mt_api.py` | 默认零联网预演；授权执行时支持 OpenAI 兼容接口与 Gemini、逐包 QA 返修、断点续跑、滚动锁表，并自动识别独立二审批次与汇总报告 |
+| `qa_check.py` | 本地确定性 QA 硬门禁与审计器：校验 ID 覆盖、空译文、多引擎占位符/富文本标签（`<<...>>`、`%var%`、`{...}`、`%s`、`<tag>`、`[tag]`、`\\n`）多重集合计数、换行、数字、连续英文及 `/english/` 残留、成对 `/斜体/` 与 `*强调*`、中文直引号、省略号/破折号/半角标点与汉字间空格提醒（`--ignore-cjk-space`），以及多选译名/同条多次计数/多处斜杠计数；支持 **`--compare-baseline` 一键同口径对照原译**、**`--render-diff` 自动生成对照 Markdown**、**`--audit-guide` + `--samples-meta` 核验盲测隔离**与 **`--audit-dir` 离线汇总独立二审报告**，通过后可按文件导出 ParaTranz 初稿 JSON |
+| `web_workbench.html` | 单文件离线 HTML 协作工作台：双击即用（不联网、零插件），加载 `pack_*.json` 一键复制给网页端 AI，贴回译文或独立二审结果实时校验（含严格换行、B 档开关、汉字间空格开关、A/B 档徽章、核心 QA 与标点规则、二审格式校验）并下载结果 JSON |
+| `test_mt_tools.py` | 纯离线单元测试脚本（`python test_mt_tools.py`），覆盖预扫、声音卡、公告、跨包传播、模拟 API 返修与锁表、盘点、多分页自然序加载、去重加权抽样、事件分组与 `key` 保留、斜杠专名 A 档分级、多引擎标签/残英文/多处斜杠/中文标点 QA、独立二审闭环、一键同口径对照及盲测审计（含篡改指南与样本外 ID 负例） |
 
 ## 输入数据格式兼容说明
 
@@ -89,6 +89,20 @@ python tools/mt/run_mt_api.py --packs-dir "$work/packs" --out-dir "$work/run" `
   --provider openai --terms "$pz/terms*.json" --strict-newline --dry-run
 ```
 
+#### 独立二审（可选）
+
+`--mode audit` 只报必改和高价值润色（自动忽略 `--enable-discovery` 与 `--dedup`）。`--drafts-dir` 按 UID 读取上轮 `pack_*_out.json`（目录内须至少有一份结果文件，未命中沿用快照；试点范围请沿用同组 `--file-filter` / `--key-filter` / `--limit-items` 参数以免混入范围外旧译）；默认跳过空译，加 `--include-empty-drafts` 可保留。切包未传 `--style-guide` 时默认附通用中文底线，可用 `--polish-baseline` / `--no-polish-baseline` 强制开关。
+
+```powershell
+$packs = "$work/audit_packs"
+$audit = "$work/audit"
+python tools/mt/build_web_packs.py @sourceArgs --mode audit --target-stages 1 --limit-items 80 --style-guide "$work/guide.md" --announcements "$pz/announcements.json" --drafts-dir "$work/run" --out-dir $packs
+python tools/mt/run_mt_api.py --packs-dir $packs --out-dir $audit --dry-run
+python tools/mt/qa_check.py --packs-dir $packs --audit-dir $audit
+```
+
+预演后用工作台将 `pack_*_audit.json` 存入 `$audit`，再运行末行。API 执行时自动生成同样的 `audit_summary.json` 和 `audit_report.md`。译文 QA 与离线工作台均新增四项中文标点与空格提醒（`W_ELLIPSIS_STYLE`、`W_DASH_HALF`、`W_ASCII_PUNCT_IN_ZH`、`W_CJK_EXTRA_SPACE`）；`--ignore-cjk-space` 同时关闭原译和新稿的空格提醒。
+
 ### 5. 先做全包 QA，再单独导出
 
 ```powershell
@@ -118,6 +132,12 @@ python tools/mt/qa_check.py @qaArgs --export-pz "$work/export" --export-stage 1
 
 ```json
 {"translations":{"<uid>":"<译文>"},"discovered_terms":[{"en":"<原词>","zh":"<定译>","type":"proper_noun","note":"<依据>"}]}
+```
+
+- `--mode audit` 启用稀疏二审协议，`checked_count` 须等于本批条数，`findings` 仅列有问题条目（无问题填 `[]`），`severity` 取 `must_fix` 或 `polish`，`category` 取 `mistranslation` / `omission` / `term` / `tone` / `punctuation` / `format` / `truncation`。解析端宽容无害多余字段，落盘或工作台下载 `pack_*_audit.json` 时自动裁剪为标准五字段：
+
+```json
+{"checked_count":25,"findings":[{"uid":"<uid>","severity":"must_fix","category":"mistranslation","issue":"<问题与依据>","suggestion":"<最小修改建议>"}]}
 ```
 
 ## API 执行边界与续跑

@@ -1,4 +1,4 @@
-# AI 辅助翻译防漂移知识卡（v1.4）
+# AI 辅助翻译防漂移知识卡（v1.5）
 
 按症状查找。完整顺序见 [S3](../skills/s3-ai-translate-and-qa.md)，参数、样例与输入格式见 [MT 工具说明](../tools/mt/README.md)。
 
