@@ -122,7 +122,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release\tests\Test-R
 
 ## 致谢与延伸参考
 
-- 感谢 `miyako4828` 以及历年共同参与本地化协作、分享校对经验与平台实践的伙伴们；感谢 `流风` 协助审阅仓库并提出改进建议。
+- 感谢 `miyako4828`、`Zoophyte`、`Irsar` 以及历年共同参与本地化协作、分享校对经验与平台实践的伙伴们；感谢 `流风` 协助审阅仓库并提出改进建议。
 - **延伸开源参考**：
   - [SorceryFontHook](https://github.com/psychommuhalo/SorceryFontHook)：Inkle/Ink 字体 SDF Hook 与动态模板句思路参考。
   - [Paratranz-Agent](https://github.com/RandyLuaW/Paratranz-Agent)：面向 ParaTranz 的可视化 WebUI 与全流程自动化工具参考，按需选用。
