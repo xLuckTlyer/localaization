@@ -13,7 +13,7 @@
 做游戏本地化时，最容易踩的三个痛点：
 
 1. **每个游戏结构都不同，万能解包器不存在**：与其强行套用脆弱的通用脚本，不如给 AI 提供经过实战验证的**引擎排雷卡**和**单游戏参考范例**，让它为眼前这款游戏现场写出带回环自测（roundtrip）的专属提取/回填脚本。
-2. **AI 翻译容易漂移、吞标签、看题改考纲**：靠口头提示词管不住长会话下的模型跑偏。本仓内置零第三方依赖的 **AI 翻译与试校套件（v1.5）**，用确定性脚本锁死公告优先、隐性专名与声线预扫、两阶段盲测、动态术语分级、API 滚动锁表、独立二审与同口径 QA。
+2. **AI 翻译容易漂移、吞标签、看题改考纲**：靠口头提示词管不住长会话下的模型跑偏。本仓内置零第三方依赖的 **AI 翻译与试校套件（v1.8）**，用确定性脚本锁死公告优先、隐性专名与声线预扫、两阶段盲测、动态术语分级、API 滚动锁表、独立二审、全库精检与纯中文剧本核真。
 3. **新手怕重、老手停不下来**：克隆即用，默认围绕**单款游戏**零负担跑完六阶段；等你同时开第 2、3 个坑时，再按需切入**多项目 `worktree` 隔离工作区**，共用同一套工具与经验，不把新手一进门劝退。
 
 ---
@@ -24,7 +24,7 @@
 |---|---|---|
 | **Agent 总路由与六阶段行动卡** | [AGENTS.md](AGENTS.md) · `skills/` | 极薄入口按场景按需加载，避免把无关规则塞爆上下文；内置单项目默认与多项目升档方案 |
 | **实战引擎排雷与翻译知识库** | [knowledge/README.md](knowledge/README.md) | 沉淀 Unity、Godot 4、Ren'Py、AI 防漂移与**中文翻译润色 / 独立盲审**可执行排雷卡 |
-| **零依赖通用工具底座** | [tools/INDEX.md](tools/INDEX.md) | AI 翻译、独立二审与盲测 QA 套件（`mt/` v1.5）、离线网页工作台、ParaTranz 安全读写壳（强制 `-DryRun` 预演）、后台无打扰抓图、发布打包校验 |
+| **零依赖通用工具底座** | [tools/INDEX.md](tools/INDEX.md) | AI 翻译、独立二审、全库精检与纯中文剧本核真套件（`mt/` v1.8）、离线网页工作台、ParaTranz 安全读写壳（强制 `-DryRun` 预演）、零原版 Patch Kit 与构建自检、后台抓图 |
 | **单游戏绿皮参考范例** | [recipes/README.md](recipes/README.md) | Godot 4 + Ink 与 Ren'Py 嵌入式文案/双语镜像/字体补字的完整参考脚本，供 AI 抄思路重写（严禁直接裸跑） |
 | **建档、风格与交付模板 / 样例** | `templates/` · `examples/` | 项目建档、**冷启动风格指南**、发布公告、反馈清单与补丁说明模板，及 5 分钟离线可跑通虚构样例 |
 
@@ -89,7 +89,7 @@ localaization/
 ├── LOCALIZATION_POLICY.md    # 数据、凭据与版权分发边界
 ├── skills/                   # 按场景按需加载的 5 张行动卡（含多项目升档）
 ├── knowledge/                # Unity / Godot 4 / Ren'Py / AI 防漂移与中文翻译润色知识卡
-├── tools/                    # 零依赖通用工具（mt v1.5、paratranz、release、git、capture_window）
+├── tools/                    # 零依赖通用工具（mt v1.8、paratranz、release Patch Kit 与构建自检、git、capture_window）
 ├── recipes/                  # Godot 4 + Ink / Ren'Py 单游戏参考范例（抄思路用）
 ├── templates/                # 新项目建档、冷启动风格指南与发布说明模板
 ├── examples/                 # 5 分钟离线跑通的虚构样例
@@ -105,9 +105,14 @@ localaization/
 ```powershell
 python .\tests\test_repo_hygiene.py
 python .\tools\mt\test_mt_tools.py
+python .\tools\mt\test_render_script.py
 python .\recipes\renpy-embedded-sample\test_renpy_tools.py -v
+python .\recipes\godot4-ink-sample\test_pck_tool.py
+python .\recipes\godot4-ink-sample\test_gdc_v100.py
+python .\tools\release\tests\test_check_build_env.py
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\paratranz\tests\Test-ParatranzTool.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release\tests\Test-ReleaseTools.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release\tests\Test-PatchKit.ps1
 ```
 
 ---

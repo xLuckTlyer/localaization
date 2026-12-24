@@ -1,0 +1,299 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "patch_spec.schema.json",
+  "title": "Localization Patch Kit Build Specification",
+  "description": "Data-driven specification consumed by New-PatchKitPackage.ps1 to build Overlay, Sidecar, or DiffInstaller localization packages.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "mode",
+    "patchId",
+    "gameName",
+    "patchVersion"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Schema version. Currently must be 1."
+    },
+    "mode": {
+      "type": "string",
+      "enum": [
+        "Overlay",
+        "Sidecar",
+        "DiffInstaller"
+      ],
+      "description": "Release package mode: Overlay (flat copy), Sidecar (zero-modify add-on with installer + manual payload fallback), or DiffInstaller (xdelta3 diff + copy/add installer)."
+    },
+    "patchId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "Stable slug identifier for this localization patch (used for installed-state version checks)."
+    },
+    "gameSlug": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "Short slug used to derive the default backup directory name (_zh_patch_backup_<gameSlug>). Defaults to patchId."
+    },
+    "gameName": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Official game title."
+    },
+    "gameNameZh": {
+      "type": "string",
+      "description": "Optional Chinese title displayed in PATCH_INFO.txt and installer output."
+    },
+    "patchVersion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Version or build tag for this patch release (for example 2026-06-29_candidate-1 or 1.0.0)."
+    },
+    "targetGameVersion": {
+      "type": "string",
+      "description": "Target game version or Steam build ID verified against this patch."
+    },
+    "steamAppId": {
+      "type": [
+        "string",
+        "integer"
+      ],
+      "description": "Optional Steam AppID."
+    },
+    "steamFolderNames": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Candidate folder names under steamapps/common used during automatic Steam directory detection."
+    },
+    "markerFiles": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Relative paths inside the game root that must exist to confirm a valid game installation directory. Required and non-empty for Sidecar and DiffInstaller."
+    },
+    "processNames": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Game executable process names (without .exe) checked before install/uninstall to prevent patching a running game."
+    },
+    "backupDirName": {
+      "type": "string",
+      "pattern": "^[^\\\\/:*?\"<>|]+$",
+      "description": "Backup folder name created under the game directory. Defaults to _zh_patch_backup_<gameSlug>."
+    },
+    "launcherNames": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "install": {
+          "type": "string",
+          "pattern": "^[^\\\\/:*?\"<>|]+\\.bat$",
+          "description": "Root-level install launcher filename. Defaults to 安装汉化.bat."
+        },
+        "uninstall": {
+          "type": "string",
+          "pattern": "^[^\\\\/:*?\"<>|]+\\.bat$",
+          "description": "Root-level uninstall launcher filename. Defaults to 卸载汉化.bat."
+        }
+      }
+    },
+    "allowedRoots": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Optional install-relative roots passed to Test-ReleasePackage.ps1 (used by Overlay mode, or extra allowed roots in Sidecar mode)."
+    },
+    "origDir": {
+      "type": "string",
+      "description": "Optional path (relative to spec file directory) to unmodified original game files."
+    },
+    "targetDir": {
+      "type": "string",
+      "description": "Optional path (relative to spec file directory) to patched target game files."
+    },
+    "autoDiff": {
+      "type": "boolean",
+      "default": false,
+      "description": "When true (or when both origDir and targetDir are set and explicit entry lists are empty), automatically scan targetDir against origDir to produce diff/copy/add entries."
+    },
+    "autoCopyPatterns": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Optional regex patterns matched against targetRelPath during autoDiff so modified files matching these patterns are packaged as full copy entries instead of binary diffs."
+    },
+    "diffToolPath": {
+      "type": "string",
+      "description": "Path to xdelta3 executable (or offline mock .ps1 driver), relative to spec file directory. If omitted, falls back in order to LOCALIZATION_XDELTA3_PATH, LOCALIZATION_LOCAL_TOOLS_ROOT/xdelta3/xdelta3.exe, then tools/local_tools/xdelta3/xdelta3.exe."
+    },
+    "diffToolName": {
+      "type": "string",
+      "pattern": "^[^\\\\/:*?\"<>|]+$",
+      "description": "Filename placed under tools/ inside the package. Defaults to leaf filename of diffToolPath (for example xdelta3.exe)."
+    },
+    "diffEntries": {
+      "type": "array",
+      "description": "Explicit binary diff entries (DiffInstaller mode only).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "targetRelPath"
+        ],
+        "properties": {
+          "targetRelPath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "origPath": {
+            "type": "string"
+          },
+          "targetPath": {
+            "type": "string"
+          },
+          "deltaPath": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "copyEntries": {
+      "type": "array",
+      "description": "Explicit file replacement entries (copies whole file to targetRelPath, backing up original if present).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "targetRelPath"
+        ],
+        "properties": {
+          "targetRelPath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sourcePath": {
+            "type": "string"
+          },
+          "origPath": {
+            "type": "string"
+          },
+          "origSha256": {
+            "type": "string",
+            "pattern": "^[A-Fa-f0-9]{64}$"
+          },
+          "allowMissingOrig": {
+            "type": "boolean",
+            "default": false
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "addEntries": {
+      "type": "array",
+      "description": "Explicit newly added files (for example BepInEx plugins, fonts, sidecar translation packs).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "targetRelPath"
+        ],
+        "properties": {
+          "targetRelPath": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sourcePath": {
+            "type": "string"
+          },
+          "allowOverwriteExisting": {
+            "type": "boolean",
+            "default": false
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "runtimeNotes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Notes printed after installation and included in generated PATCH_INFO.txt (for example font notes or Steam Deck WINEDLLOVERRIDES launch option)."
+    },
+    "patchInfoPath": {
+      "type": "string",
+      "description": "Optional path (relative to spec file directory) to a prewritten PATCH_INFO.txt. If omitted, New-PatchKitPackage.ps1 generates PATCH_INFO.txt from spec metadata."
+    },
+    "patchInfo": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Metadata used when auto-generating PATCH_INFO.txt.",
+      "properties": {
+        "storeUrl": {
+          "type": "string"
+        },
+        "developer": {
+          "type": "string"
+        },
+        "publisher": {
+          "type": "string"
+        },
+        "officialLanguages": {
+          "type": "string"
+        },
+        "summary": {
+          "type": "string"
+        },
+        "scope": {
+          "type": "string"
+        },
+        "limitations": {
+          "type": "string"
+        },
+        "knownIssues": {
+          "type": "string"
+        },
+        "credits": {
+          "type": "string"
+        },
+        "toolsAndPlatform": {
+          "type": "string"
+        },
+        "thirdPartyNotices": {
+          "type": "string"
+        },
+        "sourceAccessDate": {
+          "type": "string"
+        },
+        "paratranzUrl": {
+          "type": "string"
+        },
+        "buildSource": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

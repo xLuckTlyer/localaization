@@ -28,6 +28,10 @@ DECOR_CLOSE = r"{/color}{/size}"
 HDR_RE = re.compile(r"^translate\s+([A-Za-z_][A-Za-z0-9_.]*)\s+([^\s:#]+)\s*:(.*)$")
 # strings 块的 old/new 对
 LIT_RE = re.compile(r'^(\s*)(old|new)(\s+)"((?:[^"\\]|\\.)*)"\s*$')
+# 兼容双引号与单引号的 old 行（预扫同文件已有 translate <lang> strings: 键用）
+OLD_ANY_QUOTE_RE = re.compile(
+    r'^\s*old\s+(?:"((?:[^"\\]|\\.)*)"|\'((?:[^\'\\]|\\.)*)\')\s*$'
+)
 # 任意「语句 = 可选说话人 + 一个字符串字面量」的行（say 块内用）
 SAY_RE = re.compile(
     r'^(?P<indent>[ \t]*)(?P<speaker>(?:[A-Za-z_]\w*)(?:[ \t]+[A-Za-z_]\w*)*[ \t]+)?"'
@@ -79,6 +83,44 @@ def unescape_literal(s):
             out.append(c)
             i += 1
     return "".join(out)
+
+
+def _decode_old_key(inner):
+    """把 old 字面量内文解码成逻辑键（兼容双引号与单引号转义，仅供同文件去重比较）。"""
+    out = []
+    i = 0
+    table = {"n": "\n", "t": "\t", '"': '"', "'": "'", "\\": "\\", "r": "\r"}
+    while i < len(inner):
+        c = inner[i]
+        if c == "\\" and i + 1 < len(inner):
+            n = inner[i + 1]
+            out.append(table.get(n, "\\" + n))
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+def _collect_strings_block_olds(text, target_lang):
+    """预扫同一源文件，收集该文件已定义的 `translate <target_lang> strings:` 块内所有 old 键集合。"""
+    olds = set()
+    in_block = False
+    for body in text.replace("\r\n", "\n").split("\n"):
+        m = HDR_RE.match(body)
+        if m:
+            in_block = (m.group(1) == target_lang and m.group(2) == "strings")
+            continue
+        if not in_block:
+            continue
+        if body.strip() and not body[:1].isspace():
+            in_block = False
+            continue
+        om = OLD_ANY_QUOTE_RE.match(body)
+        if om:
+            inner = om.group(1) if om.group(1) is not None else om.group(2)
+            olds.add(_decode_old_key(inner))
+    return olds
 
 
 def escape_literal(text, escape_interp=False):
@@ -151,6 +193,7 @@ class FileResult(object):
         self.says = 0                         # say 块内的说话行数
         self.appended = 0                     # 追加了英文的条数
         self.skipped = collections.Counter()  # 跳过类别
+        self.skipped_existing_target = 0      # --extra-strings 跳过同文件已有目标语言键的条数
         self.samples = []                     # (before, after, kind, lineno)
         self.brace_pre = []                   # 源字面量本身不配平的条目
         self.errors = []
@@ -330,29 +373,53 @@ def transform_extra_strings(src_path, src_rel, src_lang, lang, result,
 
     只输出 strings 块（块外内容 —— init python / 注释 / 其它语言块 —— 一律丢弃），
     因此不会把源码里的可执行逻辑复制进 tl 树。输出文件名 = 源文件 basename。
+    若同一源文件已内嵌 `translate <lang> strings:` 块，预扫其中已定义的 old 键并跳过，
+    避免与源文件自身双语定义产生重键；若跳过后 0 条新增词条则返回空串（由调用侧跳过写出）。
     """
     text, has_bom = read_source(src_path)
     lines = split_lines(text)
+    existing_target_olds = (
+        _collect_strings_block_olds(text, lang) if lang != src_lang else set()
+    )
 
     out = [
         "# 双语对照补充块：源自 game/%s 的 `translate %s strings:`（由 build_bilingual_tl.py "
         "--extra-strings 生成，勿手改）" % (src_rel, src_lang),
     ]
     in_block = False
+    src_strings_blocks = 0
     pending_old = None
+    skip_pending_new = False
+    block_hdr = None
+    block_lines = []
+    block_entries = 0
+
+    def _flush_block():
+        if block_hdr is not None and block_entries > 0:
+            result.blocks["strings"] += 1
+            out.append(block_hdr)
+            out.extend(block_lines)
 
     for idx, (body, eol) in enumerate(lines):
         lineno = idx + 1
 
         m = HDR_RE.match(body)
         if m:
+            if in_block:
+                _flush_block()
             if m.group(1) == src_lang and m.group(2) == "strings":
                 in_block = True
-                result.blocks["strings"] += 1
-                out.append("translate %s strings:%s" % (lang, eol))
+                src_strings_blocks += 1
+                block_hdr = "translate %s strings:%s" % (lang, eol)
+                block_lines = []
+                block_entries = 0
             else:
                 in_block = False
+                block_hdr = None
+                block_lines = []
+                block_entries = 0
             pending_old = None
+            skip_pending_new = False
             continue
 
         if not in_block:
@@ -360,33 +427,48 @@ def transform_extra_strings(src_path, src_rel, src_lang, lang, result,
 
         # 顶格的非空行 = 块结束（后面的内容不复制）
         if body.strip() and not body[:1].isspace():
+            _flush_block()
             in_block = False
+            block_hdr = None
+            block_lines = []
+            block_entries = 0
             pending_old = None
+            skip_pending_new = False
             continue
 
         lm = LIT_RE.match(body)
         if lm:
             indent, kind, gap, inner = lm.group(1), lm.group(2), lm.group(3), lm.group(4)
             if kind == "old":
+                if _decode_old_key(inner) in existing_target_olds:
+                    pending_old = None
+                    skip_pending_new = True
+                    result.skipped_existing_target += 1
+                    continue
+                skip_pending_new = False
                 pending_old = inner
-                out.append("%sold%s\"%s\"%s" % (indent, gap, inner, eol))
+                block_lines.append("%sold%s\"%s\"%s" % (indent, gap, inner, eol))
+                continue
+            if skip_pending_new:
+                skip_pending_new = False
                 continue
             result.entries += 1
+            block_entries += 1
             zh_raw = inner
             en_raw = pending_old
             pending_old = None
             if en_raw is None:
                 result.errors.append("L%d: new 之前没有 old，原样保留" % lineno)
-                out.append(body + eol)
+                block_lines.append(body + eol)
                 continue
             if no_append:
                 result.skipped[SKIP_UI] += 1
-                out.append(body + eol)
+                block_lines.append(body + eol)
                 continue
             reason = skip_reason(zh_raw, en_raw)
             if reason is not None:
                 result.skipped[reason] += 1
-                out.append(body + eol)
+                block_lines.append(body + eol)
                 continue
             if escape_english:
                 en_out = escape_literal(unescape_literal(en_raw), escape_interp=True)
@@ -401,16 +483,23 @@ def transform_extra_strings(src_path, src_rel, src_lang, lang, result,
                     "L%d: 追加后花括号计数变化（%d → %d）"
                     % (lineno, brace_delta(zh_raw), brace_delta(new_inner))
                 )
-            out.append("%snew%s\"%s\"%s" % (indent, gap, new_inner, eol))
+            block_lines.append("%snew%s\"%s\"%s" % (indent, gap, new_inner, eol))
             continue
 
-        # 块内注释/空行原样保留
-        out.append(body + eol)
+        # 块内注释/空行原样保留（跳过态不留孤立空行）
+        if not skip_pending_new:
+            block_lines.append(body + eol)
+
+    if in_block:
+        _flush_block()
 
     result.lines_in = len(lines)
-    result.lines_out = len(out)
-    if not result.blocks["strings"]:
+    if not src_strings_blocks:
         result.errors.append("未找到 `translate %s strings:` 块" % src_lang)
+    if result.entries == 0 and not result.errors:
+        result.lines_out = 0
+        return "", has_bom
+    result.lines_out = len(out)
     return "\n".join(out), has_bom
 
 
@@ -429,27 +518,59 @@ def scan_blocks(paths):
     return stats
 
 
-def _count_strings_block_pairs(text, src_lang):
-    """只统计 `translate <src_lang> strings:` 块内的 old/new 对数（补充块的同口径校验）。"""
-    old = new = 0
+def _count_strings_block_pairs(text, src_lang, exclude_olds=None):
+    """只统计 `translate <src_lang> strings:` 块内未排除的 old/new 对数（补充块的同口径校验）。"""
+    old, new, _blocks = _count_strings_blocks_and_pairs(text, src_lang, exclude_olds)
+    return old, new
+
+
+def _count_strings_blocks_and_pairs(text, src_lang, exclude_olds=None):
+    """统计 `translate <src_lang> strings:` 块内未排除的 (old, new, active_blocks)。"""
+    exclude = exclude_olds or set()
+    old = new = active_blocks = 0
     in_block = False
+    block_has_entry = False
+    skip_pending_new = False
+
+    def _close_block():
+        nonlocal active_blocks, block_has_entry
+        if block_has_entry:
+            active_blocks += 1
+        block_has_entry = False
+
     for body in text.replace("\r\n", "\n").split("\n"):
         m = HDR_RE.match(body)
         if m:
+            if in_block:
+                _close_block()
             in_block = (m.group(1) == src_lang and m.group(2) == "strings")
+            skip_pending_new = False
             continue
         if not in_block:
             continue
         if body.strip() and not body[:1].isspace():
+            _close_block()
             in_block = False
+            skip_pending_new = False
             continue
         lm = LIT_RE.match(body)
         if lm:
             if lm.group(2) == "old":
-                old += 1
+                if _decode_old_key(lm.group(4)) in exclude:
+                    skip_pending_new = True
+                else:
+                    skip_pending_new = False
+                    old += 1
+                    block_has_entry = True
             else:
-                new += 1
-    return old, new
+                if skip_pending_new:
+                    skip_pending_new = False
+                else:
+                    new += 1
+                    block_has_entry = True
+    if in_block:
+        _close_block()
+    return old, new, active_blocks
 
 
 def build(stage_game, out_root, src_lang, lang, samples_n, seed, escape_english,
@@ -552,7 +673,22 @@ def build(stage_game, out_root, src_lang, lang, samples_n, seed, escape_english,
             no_append=res.ui_no_append
         )
         res.changed_lines = 0
-        write_output(os.path.join(tree_out, rel), text_out, has_bom)
+        dst_path = os.path.join(tree_out, rel)
+        if res.entries == 0 and not res.errors:
+            res.written = False
+            if os.path.isfile(dst_path):
+                os.remove(dst_path)
+            extra_files.append({
+                "src": src_rel,
+                "out": rel,
+                "entries": 0,
+                "appended": 0,
+                "skipped_existing_target": res.skipped_existing_target,
+                "written": False,
+            })
+            continue
+        res.written = True
+        write_output(dst_path, text_out, has_bom)
         results.append(res)
         extra_results.append(res)
         extra_files.append({
@@ -560,6 +696,8 @@ def build(stage_game, out_root, src_lang, lang, samples_n, seed, escape_english,
             "out": rel,
             "entries": res.entries,
             "appended": res.appended,
+            "skipped_existing_target": res.skipped_existing_target,
+            "written": True,
         })
         total_entries += res.entries
         stats["appended"] += res.appended
@@ -580,9 +718,13 @@ def build(stage_game, out_root, src_lang, lang, samples_n, seed, escape_english,
         s_new = len(re.findall(r"^\s*new\s+\"", src_txt, re.M))
         s_hdr = len(re.findall(r"^translate\s+%s\s+" % re.escape(src_lang), src_txt, re.M))
         if getattr(res, "is_extra", False):
-            # 补充块只取 strings 块：源侧同口径计数（仅 strings 块内的 old/new）
-            s_old, s_new = _count_strings_block_pairs(src_txt, src_lang)
-            s_hdr = 1 if s_old or s_new else 0
+            # 补充块只取 strings 块，并扣除同文件已有 target 语言块覆盖的 old 键
+            existing_olds = (
+                _collect_strings_block_olds(src_txt, lang) if lang != src_lang else set()
+            )
+            s_old, s_new, s_hdr = _count_strings_blocks_and_pairs(
+                src_txt, src_lang, exclude_olds=existing_olds
+            )
         if (n_old, n_new, n_hdr) != (s_old, s_new, s_hdr):
             mismatch.append((res.rel, (s_old, s_new, s_hdr), (n_old, n_new, n_hdr)))
         total_old += n_old
@@ -858,8 +1000,17 @@ def write_reports(stage_game, out_root, src_lang, lang, build_res, screens_info)
     w("- 输出文件数：%d（镜像 %d + `--extra-strings` 补充 %d）"
       % (len(results), len(rpy_rel), len(extra_results)))
     for _e in extra_files:
-        w("- 补充块：`%s` → `%s`（%d 条 old/new）"
-          % (_e["src"], _e["out"], _e["entries"]))
+        if _e.get("written", True):
+            _skip_note = (
+                "（跳过同文件已有 %s 键 %d 条）" % (lang, _e["skipped_existing_target"])
+                if _e.get("skipped_existing_target")
+                else ""
+            )
+            w("- 补充块：`%s` → `%s`（%d 条 old/new）%s"
+              % (_e["src"], _e["out"], _e["entries"], _skip_note))
+        else:
+            w("- 补充块：`%s` → 跳过写出（同文件已有 `translate %s strings:` 覆盖全部 %d 条，0 条新增）"
+              % (_e["src"], lang, _e.get("skipped_existing_target", 0)))
     w("- 条目总数（old/new 对）：%d；其中追加英文 **%d**，跳过 %d（追加率 %.2f%% = 追加/全部条目）"
       % (total_entries, appended, skipped_total, covered * 100))
     w("- 逐文件条目数比对：%s" % ("全部相等" if not build_res["mismatch"] else "**不一致 %d 个文件**" % len(build_res["mismatch"])))
@@ -1011,7 +1162,8 @@ def main(argv=None):
                     help="英文原文走 unescape→规范化转义（默认复用原文转义）")
     ap.add_argument("--extra-strings", action="append", default=[], metavar="RPY",
                     help="额外输入（可重复）：stage 内某个 .rpy（相对 --stage-game 或绝对路径），"
-                         "只抽取其中的 `translate <src-lang> strings:` 块并双语化，"
+                         "只抽取其中的 `translate <src-lang> strings:` 块并双语化"
+                         "（自动跳过同文件已有 `translate <lang> strings:` 覆盖的 old 键），"
                          "输出到 tree/tl/<lang>/<basename>")
     ap.add_argument("--no-append", action="append", default=[], metavar="NAME",
                     help="在默认清单（%s）之外追加「不追加英文」的文件名（可重复）："
@@ -1042,8 +1194,17 @@ def main(argv=None):
           % (len(res["results"]), len(res["rpy_rel"]), len(res.get("extra_results", [])),
              res["asset_rel"] or "无"))
     for _e in res.get("extra_files", []):
-        print("补充块  : %s → %s（%d 条）"
-              % (_e["src"], _e["out"], _e["entries"]))
+        if _e.get("written", True):
+            _skip_note = (
+                "，跳过同文件已有 %s 键 %d 条" % (ns.lang, _e["skipped_existing_target"])
+                if _e.get("skipped_existing_target")
+                else ""
+            )
+            print("补充块  : %s → %s（%d 条%s）"
+                  % (_e["src"], _e["out"], _e["entries"], _skip_note))
+        else:
+            print("补充块  : %s → 跳过写出（同文件已有 %s 键 %d 条，0 条新增）"
+                  % (_e["src"], ns.lang, _e.get("skipped_existing_target", 0)))
     print("不追加英文（UI）: %s" % (", ".join(res.get("no_append", [])) or "无"))
     bt = res["block_totals"]
     print("块型: strings=%d, 语句块=%d, python=%d, 其它语言块=%d"

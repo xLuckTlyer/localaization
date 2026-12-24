@@ -8,7 +8,7 @@
 
 准备当前版本的原文清单、稳定键、文件路径、占位符与回填规则。确认目标语言、项目 ID、哪些状态允许用于构建，以及谁负责确认线上写入。令牌只通过本机环境变量 `PARATRANZ_TOKEN` 提供。
 
-在仓库根目录打开 PowerShell（只读拉取与 `-DryRun` 预演兼容 Windows PowerShell 5.1；真实上传/更新文件、导入术语和上传图片需 PowerShell 7+ `pwsh`）。先查项目和文件，再查看公告、术语和一小页词条。以下命令只读远端，原始内容保存在独立的本地缓存中。
+在仓库根目录打开 PowerShell（只读拉取与 `-DryRun` 预演兼容 Windows PowerShell 5.1；真实上传/更新文件、导入术语和上传图片需 PowerShell 7+ `pwsh`）。先查项目和文件，再查看公告、术语和一小页词条（`Project`、`Files`、`Announcements` 均支持 `-OptionalAuth`，配置 `PARATRANZ_TOKEN` 时自动兼容私密项目）。以下命令只读远端，原始内容保存在独立的本地缓存中。
 
 ```powershell
 $tool = './tools/paratranz/tools/Invoke-Paratranz.ps1'
@@ -33,8 +33,8 @@ $fileId = [int](Read-Host '从 files.json 选取文件 ID')
 ```
 
 1. 写前按操作清单留存远端可见快照。**所有写入都必须先用 `-DryRun -Force` 预演，再取得明确人工确认。** 展示范围、最终路径、覆盖风险、清理计划和回读方法。没有确认就停在预演；`-Force` 不能替代授权。
-2. 确认后复查远端有无并行修改，仅对获准的命令去掉 `-DryRun`。`-ForceOverwrite` 可能使已校对或锁定的译文退回初译，未经单独确认不要使用。
-3. 批量任务先试写最小样本，逐页回读并比对目标和未改行；通过后再存一次快照，然后小批执行、逐批核对。数量不符、错位、重复、状态意外变化或结果不明时停止。试写和清理同样需要预演及确认。
+2. 确认后复查并行修改，仅对获准命令去掉 `-DryRun`。注意：`UpdateFileTranslation` 即便 `force=false` 仍会对非空译文强置 `stage=1`（既降 `stage=3` 又升显式 `"stage": 0`，与 `POST /files` 相反），保护条目须客户端主动过滤且批写前必跑单文件金丝雀；`-ForceOverwrite` 须单独确认。`UpdateString` 仅提交显式参数，已防漏传 `-Translation` 误清译（清空须显式传 `""`）。
+3. 批量任务先试写最小样本，逐页回读比对目标与未改行；通过后再存快照小批执行，异常即停。含动态钩子的运行层成品反向回流 ParaTranz 前，须先剥离钩子并反查还原中文再预演。
 
 ## S4：拉取、回填、验证
 

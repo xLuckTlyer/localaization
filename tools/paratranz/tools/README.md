@@ -17,7 +17,7 @@ $cache = Join-Path ([IO.Path]::GetTempPath()) ("paratranz-$projectId-" + [guid]:
 & $tool -Action Terms -ProjectId $projectId -Page 1 -PageSize 20 -OutFile "$cache/terms-1.json"
 ```
 
-`Announcements` 每次取一页。未配置令牌时读取公开公告；有令牌时按成员权限返回，可能含 `internal: true`。`-OutDir` 会覆盖同名 `announcements.json`，多页请逐页指定不同的 `-OutFile`。文件列表中的 `id` 是文件 ID，`name` 是完整远端路径。
+`Project`、`Files` 与 `Announcements` 均启用 `-OptionalAuth`：未配置 `PARATRANZ_TOKEN` 时按公开接口读取，已配置令牌时自动携带 Bearer 认证，兼容 `privacy=2` 私密项目与成员内部公告（`internal: true`）。`Announcements` 每次取一页，`-OutDir` 会覆盖同名 `announcements.json`，多页请逐页指定不同的 `-OutFile`。文件列表中的 `id` 是文件 ID，`name` 是完整远端路径。
 
 ## 抽查、全量拉取与下载
 
@@ -42,7 +42,7 @@ $summary | Select-Object pages, expectedPages, strings, expectedStrings
 & $tool -Action UpdateString -ProjectId $projectId -StringId 123 -Translation '继续' -DryRun -Force
 ```
 
-新增时检查 `effectiveRemotePath`。已有文件更新必须从最新 `Files` 复制路径，默认不要加 `-ForceOverwrite`。其他写操作、覆盖风险和回读步骤见操作清单。Windows PowerShell 5.1 可预演上传，真实上传、文件译文更新、术语导入及图片上传使用 PowerShell 7+。
+新增时检查 `effectiveRemotePath`。已有文件更新必须从最新 `Files` 复制路径，默认不要加 `-ForceOverwrite`，批写前先跑单文件金丝雀确认 `stage` 变化。`UpdateString` 仅将显式传入的参数（`-Translation` / `-Stage`）写入请求体，单独改阶段（如 `-Stage 0` 或 `-Stage 2`）不会误发空译文清空线上文本；确需清空时再显式传入 `-Translation ''`。其他写操作、覆盖风险和回读步骤见操作清单。Windows PowerShell 5.1 可预演上传，真实上传、文件译文更新、术语导入及图片上传使用 PowerShell 7+。
 
 ## 离线测试
 
@@ -50,4 +50,4 @@ $summary | Select-Object pages, expectedPages, strings, expectedStrings
 pwsh -NoProfile -File ./tools/paratranz/tests/Test-ParatranzTool.ps1
 ```
 
-[测试脚本](../tests/Test-ParatranzTool.ps1) 用本地样例替代认证和网络请求，覆盖分页、公告权限、文件筛选、写入保护及 Windows 下的旧版运行时检查。
+[测试脚本](../tests/Test-ParatranzTool.ps1) 用本地样例替代认证和网络请求，覆盖 `-OptionalAuth`、分页、公告权限、文件筛选、`UpdateString` 防误清译、写入保护及 Windows 下的旧版运行时检查。

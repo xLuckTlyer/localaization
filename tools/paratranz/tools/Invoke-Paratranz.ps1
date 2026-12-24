@@ -1,4 +1,8 @@
-﻿param(
+﻿<#
+.SYNOPSIS
+Shared ParaTranz API read/write client for the localization workspace.
+#>
+param(
     [Parameter(Mandatory = $true)]
     [ValidateSet(
         'Project',
@@ -23,7 +27,6 @@
     [string] $Action,
 
     [int] $ProjectId,
-
     [int] $Page = 1,
     [int] $PageSize = 1000,
     [string] $OutDir,
@@ -34,6 +37,7 @@
     [int] $FileId,
     [string] $ExpectedRemotePath,
     [int] $StringId,
+    [AllowEmptyString()]
     [string] $Translation,
     [int] $TermId,
     [string] $Text,
@@ -94,7 +98,8 @@ function Write-JsonFile {
         [AllowEmptyCollection()]
         [object] $Value,
         [Parameter(Mandatory = $true)]
-        [string] $Path
+        [string] $Path,
+        [switch] $Atomic
     )
     $parent = Split-Path -Parent $Path
     if ($parent) { Ensure-Directory -Path $parent }
@@ -104,7 +109,16 @@ function Write-JsonFile {
     else {
         ConvertTo-Json -InputObject $Value -Depth 100
     }
-    Set-Content -LiteralPath $Path -Value $json -Encoding UTF8
+    if ($Atomic) {
+        $resolvedPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+        $tmpPath = "$resolvedPath.tmp"
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($tmpPath, $json, $utf8NoBom)
+        Move-Item -LiteralPath $tmpPath -Destination $resolvedPath -Force
+    }
+    else {
+        Set-Content -LiteralPath $Path -Value $json -Encoding UTF8
+    }
 }
 
 function Get-StringsItems {
@@ -126,8 +140,9 @@ function Get-OptionalIntegerProperty {
     )
     foreach ($name in $Names) {
         if ($Response.PSObject.Properties.Name -contains $name -and $null -ne $Response.$name) {
+            if ($Response.$name -is [bool]) { continue }
             $value = 0
-            if ([int]::TryParse([string] $Response.$name, [ref] $value) -and $value -ge 0) {
+            if ([int]::TryParse([string] $Response.$name, [System.Globalization.NumberStyles]::Integer, [System.Globalization.CultureInfo]::InvariantCulture, [ref] $value) -and $value -ge 0) {
                 return $value
             }
         }
@@ -180,12 +195,12 @@ switch ($Action) {
     }
 
     'Project' {
-        $response = Invoke-JsonGet -Path "projects/$ProjectId"
+        $response = Invoke-JsonGet -OptionalAuth -Path "projects/$ProjectId"
         if ($OutFile) { Write-JsonFile -Value $response -Path $OutFile } else { $response }
     }
 
     'Files' {
-        $response = Invoke-JsonGet -Path "projects/$ProjectId/files"
+        $response = Invoke-JsonGet -OptionalAuth -Path "projects/$ProjectId/files"
         if ($OutFile) { Write-JsonFile -Value $response -Path $OutFile } else { $response }
     }
 
@@ -314,7 +329,7 @@ switch ($Action) {
                 remotePath = $remoteDirectory
                 remoteDirectory = $remoteDirectory
                 effectiveRemotePath = $effectiveRemotePath
-                existingPathBehavior = 'POST to an existing final path returns File exists; it does not append, merge, or overwrite.'
+                existingPathBehavior = 'Verified 2026-07-13: POST to an existing final path returns File exists; it does not append, merge, or overwrite.'
                 runtimeRequirement = 'Real UploadFile execution requires PowerShell 7+ (pwsh).'
                 note = 'Dry run only; no request sent.'
             }
@@ -434,8 +449,10 @@ switch ($Action) {
         if ($PSBoundParameters.ContainsKey('Status')) {
             throw 'UpdateString -Status is retired because ParaTranz OpenAPI uses the stage field. Use -Stage with an explicit numeric stage.'
         }
-        $hasStage = $PSBoundParameters.ContainsKey('Stage') -and $null -ne $Stage
+        # PowerShell binds omitted [string] parameters to "" rather than $null; check
+        # $PSBoundParameters so stage-only updates never inject "translation": "" and wipe online text.
         $hasTranslation = $PSBoundParameters.ContainsKey('Translation')
+        $hasStage = $PSBoundParameters.ContainsKey('Stage') -and $null -ne $Stage
         if (-not $hasTranslation -and -not $hasStage) { throw 'UpdateString requires -Translation and/or -Stage.' }
         if (-not $Force) { throw 'UpdateString modifies online translation data. Re-run with -Force after confirming target string.' }
 
@@ -504,7 +521,7 @@ switch ($Action) {
             break
         }
 
-        # POST /projects/{id}/files accepts a generic multipart part, but
+        # Verified 2026-10-13: POST /projects/{id}/files accepts a generic multipart part, but
         # POST /images rejects 'application/octet-stream' with 'Only supports image upload'.
         # The part must carry a real image content type, so the multipart body is built explicitly.
         # The extension guard runs before the runtime check so PS 5.1 rejects non-images identically.

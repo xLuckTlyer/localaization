@@ -7,12 +7,16 @@
   - E_MISSING_ID         缺译条目
   - E_EXTRA_ID           计划外未知 ID
   - E_EMPTY              译文为空或全空白
-  - E_MARK_MISMATCH      占位符或非 <br> 富文本标签（含 <<...>> / %var% / {...} / %s / <tag> / [tag] / \\n）的多重集合计数与原文不一致
+  - E_MARK_MISMATCH      占位符或非 <br> 富文本/XML 转义标签（含 <<...>> / %var% / {...} / %s / <tag> / &lt;tag&gt; / [tag] / \\n）的多重集合计数与原文不一致（--ignore-bracket-labels 可豁免非 BBCode 的可译方括号文本标签）
 警告（WARN）：
-  - W_BR_DIFF            <br> 数量与原文不一致（--strict-newline 升级为 FAIL）
-  - W_NEWLINE_DIFF       真实换行符数量与原文不一致（--strict-newline 升级为 FAIL）
-  - W_NUM_MISSING        原文数字在译文中缺失
+  - W_BR_DIFF            <br> / &lt;br&gt; 数量与原文不一致（--strict-newline 升级为 FAIL）
+  - W_NEWLINE_DIFF       通用换行符数量（兼容 \\r\\n / \\r\\r\\n，容忍无配对孤立 \\r 差异）与原文不一致（--strict-newline 升级为 FAIL）
+  - W_NUM_MISSING        原文数字在译文中缺失（先剥离标签与 URL 并解转义 HTML 实体，避免 &#8217; 等实体误报）
+  - W_NUM_WORD_DROPPED   仅在 --compare-baseline 配对差分模式触发：原文含独立英文基数词 two..ten（排除 one），旧稿含对应数字/中文数字而新稿全部丢失
   - W_EN_RESIDUAL        去标签后仍有连续 3 个及以上英文词残留
+  - W_NON_LATIN_RESIDUAL 译文含非拉丁外文漏译残留（西里尔无条件检测；日文假名/韩文谚文仅当原文含同语种字符时检测）
+  - W_ZERO_CJK_TRANSLATION 去标签/URL/纯数字后含拉丁或西里尔字母且完全不含汉字（未被 W_EN_RESIDUAL/W_NON_LATIN_RESIDUAL 覆盖，跳过短全大写缩写、代码/路径/camelCase 及已知术语；--no-zero-cjk-check 可关闭）
+  - W_IME_PINYIN_LEAK    两汉字间紧贴 2–8 位小写合法汉语拼音音节（R4：1–2 音节或 zh/ch/sh），且不在原文独立词与极小拼音碰撞白名单内（疑似输入法拼音漏键残留）
   - W_SLASH_EN_RESIDUAL  去标签后仍有斜杠包裹英文未译残留（如 `/beacon/`）
   - W_STYLE_DELIM_DIFF   成对 `/斜体/` 或 `*强调*` 片段数量与原文不一致
   - W_PUNCT_STYLE        去标签后中文正文残留英文半角直双引号 `"`
@@ -30,6 +34,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import hashlib
+import html
 import json
 import re
 import sys
@@ -43,12 +48,103 @@ MARK_RE = re.compile(
     r"|\{[^{}\r\n]{1,64}\}"
     r"|(?<!\d)%(?:\d+\$)?[-+#0]*\d*(?:\.\d+)?[hlL]?[diuoxXfFeEgGcsp](?![A-Za-z0-9_%])"
     r"|</?[A-Za-z][A-Za-z0-9_=-]*(?:[^>\r\n]{0,80})?/?>"
+    r"|&lt;/?[A-Za-z][A-Za-z0-9_=-]*(?:(?!(?:&lt;|&gt;))[^\r\n]){0,80}/?&gt;"
     r"|\[/?[A-Za-z][A-Za-z0-9_=-]*(?:[^\]\r\n]{0,64})?/?\]"
     r"|\\[nrt]"
 )
+RAW_BR_TOKENS = frozenset({"<br>", "<br/>", "<br />"})
+XML_BR_TOKENS = frozenset({"&lt;br&gt;", "&lt;br/&gt;", "&lt;br /&gt;"})
+BR_TOKENS = RAW_BR_TOKENS | XML_BR_TOKENS
 URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:[.,]\d+)?(?![A-Za-z0-9_])")
 EN_RUN_RE = re.compile(r"\b[A-Za-z]{2,}(?:\s+[A-Za-z]{2,}){2,}\b")
+CYR_RUN_RE = re.compile(r"[\u0400-\u04FF]{2,}")
+LETTER_LATIN_CYR_RE = re.compile(r"[A-Za-z\u0400-\u04FF]")
+CR_LF_RUN_RE = re.compile(r"\r+\n")
+BRACKET_CLOSE_TAG_RE = re.compile(r"^\[/([A-Za-z][A-Za-z0-9_-]*)\]$")
+BRACKET_OPEN_TAG_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_-]*)(?:[^\]\r\n]*)\]$")
+ZERO_CJK_CAMEL_RE = re.compile(r"[a-z][A-Z]")
+ZERO_CJK_PATH_SLASH_RE = re.compile(r"[A-Za-z0-9_]/[A-Za-z0-9_]")
+ZERO_CJK_FILE_EXT_RE = re.compile(r"[A-Za-z0-9_-]\.[A-Za-z][A-Za-z0-9]{0,7}$")
+ZERO_CJK_DOTTED_RE = re.compile(r"[A-Za-z0-9_-]\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+ZERO_CJK_VERSION_RE = re.compile(r"^[vV]\d+(?:\.\d+)*[A-Za-z]?(?:(?:\.\.\.|-|~)[vV]\d+(?:\.\d+)*[A-Za-z]?)?$")
+ZERO_CJK_ABBR_NUM_RE = re.compile(r"^[A-Za-z]{1,4}\.\d+$")
+ZERO_CJK_HEX_RE = re.compile(r"^(?:0x[0-9A-Fa-f]+|#[0-9A-Fa-f]{3,8})$")
+ZERO_CJK_SHORT_UPPER_RE = re.compile(r"^[A-Z]{1,4}(?:[+-]\d+)?$")
+ZERO_CJK_UNIT_COMBO_RE = re.compile(r"^(?:\d+[A-Za-z]{1,4}|[A-Za-z]{1,2}\d+)$")
+ZERO_CJK_KEYBIND_RE = re.compile(
+    r"^(?:Ctrl|Alt|Shift|Esc|Tab|Cmd|Del|Ins|End|Home|PgUp|PgDn|Space|Enter|F\d{1,2}|[A-Z0-9])"
+    r"(?:\+(?:Ctrl|Alt|Shift|Esc|Tab|Cmd|Del|Ins|End|Home|PgUp|PgDn|Space|Enter|F\d{1,2}|[A-Z0-9]))+$",
+    re.IGNORECASE,
+)
+KANA_CHAR_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF]")
+KANA_RUN_RE = re.compile(r"[\u3040-\u309F\u30A0-\u30FF]{2,}")
+HANGUL_CHAR_RE = re.compile(r"[\uAC00-\uD7AF]")
+HANGUL_RUN_RE = re.compile(r"[\uAC00-\uD7AF]{2,}")
+IME_PINYIN_RE = re.compile(r"(?<=[\u4e00-\u9fff])([a-z]{2,8})(?=[\u4e00-\u9fff])")
+STANDALONE_LATIN_WORD_RE = re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]+(?![A-Za-z0-9_])")
+PINYIN_INITIAL_FRAGMENTS = frozenset({"zh", "ch", "sh"})
+# 标准汉语拼音合法音节表（~410 音节，支持 1–2 音节精确切分；天然排除绝大多数英文缩写与罗马数字）
+PINYIN_SYLLABLES_2PLUS = frozenset({
+    "ai", "an", "ang", "ao",
+    "ba", "bai", "ban", "bang", "bao", "bei", "ben", "beng", "bi", "bian", "biao", "bie", "bin", "bing", "bo", "bu",
+    "ca", "cai", "can", "cang", "cao", "ce", "cen", "ceng", "cha", "chai", "chan", "chang", "chao", "che", "chen",
+    "cheng", "chi", "chong", "chou", "chu", "chua", "chuai", "chuan", "chuang", "chui", "chun", "chuo", "ci", "cong",
+    "cou", "cu", "cuan", "cui", "cun", "cuo",
+    "da", "dai", "dan", "dang", "dao", "de", "dei", "den", "deng", "di", "dia", "dian", "diao", "die", "ding", "diu",
+    "dong", "dou", "du", "duan", "dui", "dun", "duo",
+    "ei", "en", "eng", "er",
+    "fa", "fan", "fang", "fei", "fen", "feng", "fiao", "fo", "fou", "fu",
+    "ga", "gai", "gan", "gang", "gao", "ge", "gei", "gen", "geng", "gong", "gou", "gu", "gua", "guai", "guan",
+    "guang", "gui", "gun", "guo",
+    "ha", "hai", "han", "hang", "hao", "he", "hei", "hen", "heng", "hm", "hng", "hong", "hou", "hu", "hua", "huai",
+    "huan", "huang", "hui", "hun", "huo",
+    "ji", "jia", "jian", "jiang", "jiao", "jie", "jin", "jing", "jiong", "jiu", "ju", "juan", "jue", "jun",
+    "ka", "kai", "kan", "kang", "kao", "ke", "kei", "ken", "keng", "kong", "kou", "ku", "kua", "kuai", "kuan",
+    "kuang", "kui", "kun", "kuo",
+    "la", "lai", "lan", "lang", "lao", "le", "lei", "leng", "li", "lia", "lian", "liang", "liao", "lie", "lin",
+    "ling", "liu", "lo", "long", "lou", "lu", "luan", "lue", "lun", "luo", "lv", "lve",
+    "ma", "mai", "man", "mang", "mao", "me", "mei", "men", "meng", "mi", "mian", "miao", "mie", "min", "ming", "miu",
+    "mo", "mou", "mu",
+    "na", "nai", "nan", "nang", "nao", "ne", "nei", "nen", "neng", "ng", "ni", "nian", "niang", "niao", "nie", "nin",
+    "ning", "niu", "nong", "nou", "nu", "nuan", "nue", "nun", "nuo", "nv", "nve",
+    "ou",
+    "pa", "pai", "pan", "pang", "pao", "pei", "pen", "peng", "pi", "pian", "piao", "pie", "pin", "ping", "po", "pou", "pu",
+    "qi", "qia", "qian", "qiang", "qiao", "qie", "qin", "qing", "qiong", "qiu", "qu", "quan", "que", "qun",
+    "ran", "rang", "rao", "re", "ren", "reng", "ri", "rong", "rou", "ru", "rua", "ruan", "rui", "run", "ruo",
+    "sa", "sai", "san", "sang", "sao", "se", "sen", "seng", "sha", "shai", "shan", "shang", "shao", "she", "shei",
+    "shen", "sheng", "shi", "shou", "shu", "shua", "shuai", "shuan", "shuang", "shui", "shun", "shuo", "si", "song",
+    "sou", "su", "suan", "sui", "sun", "suo",
+    "ta", "tai", "tan", "tang", "tao", "te", "tei", "teng", "ti", "tian", "tiao", "tie", "ting", "tong", "tou", "tu",
+    "tuan", "tui", "tun", "tuo",
+    "wa", "wai", "wan", "wang", "wei", "wen", "weng", "wo", "wu",
+    "xi", "xia", "xian", "xiang", "xiao", "xie", "xin", "xing", "xiong", "xiu", "xu", "xuan", "xue", "xun",
+    "ya", "yan", "yang", "yao", "ye", "yi", "yin", "ying", "yo", "yong", "you", "yu", "yuan", "yue", "yun",
+    "za", "zai", "zan", "zang", "zao", "ze", "zei", "zen", "zeng", "zha", "zhai", "zhan", "zhang", "zhao", "zhe",
+    "zhei", "zhen", "zheng", "zhi", "zhong", "zhou", "zhu", "zhua", "zhuai", "zhuan", "zhuang", "zhui", "zhun",
+    "zhuo", "zi", "zong", "zou", "zu", "zuan", "zui", "zun", "zuo",
+})
+# 极小拼音碰撞白名单（本身恰好也是合法拼音音节的常见游戏/罗马数字/通用缩写）
+IME_ALLOWLIST = frozenset({
+    "ai", "lv", "aoe", "xi", "bo", "ui", "ok", "id",
+    "demo", "mini", "menu", "mana", "meta",
+})
+WORD_BOUNDARY_CHARS = r"A-Za-zÀ-ÖØ-öø-ÿ\u0400-\u04FF0-9_"
+EN_CARDINAL_WORDS_2_10: dict[str, tuple[str, ...]] = {
+    "two": ("2", "二", "两", "俩", "双"),
+    "three": ("3", "三"),
+    "four": ("4", "四"),
+    "five": ("5", "五"),
+    "six": ("6", "六"),
+    "seven": ("7", "七"),
+    "eight": ("8", "八"),
+    "nine": ("9", "九"),
+    "ten": ("10", "十"),
+}
+EN_CARDINAL_WORD_RES: dict[str, re.Pattern[str]] = {
+    word: re.compile(rf"(?<![A-Za-z0-9_-]){word}(?![A-Za-z0-9_-])", re.IGNORECASE)
+    for word in EN_CARDINAL_WORDS_2_10
+}
 SLASH_EN_RE = re.compile(r"(?<![A-Za-z0-9_:/])/([A-Za-z][A-Za-z0-9' -]{1,32})/(?![A-Za-z0-9_/])")
 SLASH_SPAN_RE = re.compile(r"(?<![A-Za-z0-9_:/])/(?!\s)[^/\r\n]{1,64}(?<!\s)/(?![A-Za-z0-9_/])")
 STAR_SPAN_RE = re.compile(r"(?<!\*)\*(?!\s)[^*\r\n]{1,64}(?<!\s)\*(?!\*)")
@@ -236,11 +332,106 @@ def scan_marks_counter(text: str) -> Counter[str]:
 
 
 def non_br_counter(cnt: Counter[str]) -> Counter[str]:
-    return Counter({tok: n for tok, n in cnt.items() if tok.lower() not in ("<br>", "<br/>", "<br />")})
+    return Counter({tok: n for tok, n in cnt.items() if tok.lower() not in BR_TOKENS})
 
 
-def br_count(cnt: Counter[str]) -> int:
-    return sum(n for tok, n in cnt.items() if tok.lower() in ("<br>", "<br/>", "<br />"))
+def filter_bracket_labels(cnt: Counter[str], closing_tags: set[str]) -> Counter[str]:
+    """过滤非 BBCode 的可译方括号文本标签（无对应闭合 [/...] 且不含 '='）。"""
+    out: Counter[str] = Counter()
+    for tok, n in cnt.items():
+        if (
+            tok.startswith("[")
+            and tok.endswith("]")
+            and not tok.startswith("[/")
+            and not tok.endswith("/]")
+            and "=" not in tok
+        ):
+            m = BRACKET_OPEN_TAG_RE.match(tok)
+            if m and m.group(1).lower() not in closing_tags:
+                continue
+        out[tok] = n
+    return out
+
+
+def count_newlines(text: str) -> int:
+    return (text or "").replace("\r\n", "\n").replace("\r", "\n").count("\n")
+
+
+def newline_count_range(text: str) -> tuple[int, int]:
+    """返回 (不含孤立 \\r 的真实换行数, 含孤立 \\r 的总换行数)。
+
+    \\r\\n 计 1、\\r\\r\\n 计 2（保持与历史换行规则兼容）；
+    无配对 \\n 的孤立 \\r 视为可容忍差异区间 [real_nl, real_nl + lone_cr]。
+    """
+    s = CR_LF_RUN_RE.sub(lambda m: "\n" * (len(m.group(0)) - 1), text or "")
+    real_nl = s.count("\n")
+    lone_cr = s.count("\r")
+    return real_nl, real_nl + lone_cr
+
+
+def _is_exempt_non_cjk_token(raw_tok: str, allowed_terms: set[str], allowed_en_slash: set[str]) -> bool:
+    core = raw_tok.strip("()[]{}<>\"'“”‘’`,;:!?—–…·")
+    if not core:
+        return True
+    low_core = core.lower()
+    if low_core in allowed_terms:
+        return True
+    if (
+        len(core) >= 3
+        and core.startswith("/")
+        and core.endswith("/")
+        and core[1:-1].strip().lower() in allowed_en_slash
+    ):
+        return True
+    if "_" in core or "\\" in core or "::" in core or "->" in core or "=" in core or "@" in core:
+        return True
+    if ZERO_CJK_PATH_SLASH_RE.search(core):
+        return True
+    trimmed = core.rstrip(".!?,;:")
+    if not trimmed:
+        return True
+    if trimmed.lower() in allowed_terms:
+        return True
+    if (
+        ZERO_CJK_FILE_EXT_RE.search(trimmed)
+        or ZERO_CJK_DOTTED_RE.search(trimmed)
+        or ZERO_CJK_VERSION_RE.fullmatch(trimmed)
+        or ZERO_CJK_ABBR_NUM_RE.fullmatch(trimmed)
+        or ZERO_CJK_HEX_RE.fullmatch(trimmed)
+        or ZERO_CJK_CAMEL_RE.search(trimmed)
+        or ZERO_CJK_KEYBIND_RE.fullmatch(trimmed)
+    ):
+        return True
+    word = trimmed.strip("+-*/")
+    if not word:
+        return True
+    if ZERO_CJK_SHORT_UPPER_RE.fullmatch(word) or ZERO_CJK_UNIT_COMBO_RE.fullmatch(word):
+        return True
+    return False
+
+
+def _is_zero_cjk_exempt(
+    zh_clean: str,
+    allowed_non_cjk_terms: set[str],
+    allowed_en_slash: set[str],
+) -> bool:
+    whole = zh_clean.strip()
+    if not whole:
+        return True
+    whole_stripped = whole.strip("()[]{}<>\"'“”‘’`,;:!?—–…·.")
+    if whole.lower() in allowed_non_cjk_terms or whole_stripped.lower() in allowed_non_cjk_terms:
+        return True
+    if (
+        len(whole_stripped) >= 3
+        and whole_stripped.startswith("/")
+        and whole_stripped.endswith("/")
+        and whole_stripped[1:-1].strip().lower() in allowed_en_slash
+    ):
+        return True
+    letter_tokens = [tok for tok in whole.split() if LETTER_LATIN_CYR_RE.search(tok)]
+    if not letter_tokens:
+        return True
+    return all(_is_exempt_non_cjk_token(tok, allowed_non_cjk_terms, allowed_en_slash) for tok in letter_tokens)
 
 
 def strip_marks(text: str) -> str:
@@ -249,7 +440,50 @@ def strip_marks(text: str) -> str:
 
 
 def strip_marks_and_urls(text: str) -> str:
-    return URL_RE.sub("\t", strip_marks(text))
+    return html.unescape(URL_RE.sub("\t", strip_marks(text)))
+
+
+def is_pinyin_segmentation(token: str) -> bool:
+    """判断 2–8 位纯小写串是否可精确切分为 1–2 个标准汉语拼音音节。"""
+    if token in PINYIN_SYLLABLES_2PLUS:
+        return True
+    for cut in range(1, len(token)):
+        left, right = token[:cut], token[cut:]
+        left_ok = left in PINYIN_SYLLABLES_2PLUS or left in ("a", "e", "o")
+        right_ok = right in PINYIN_SYLLABLES_2PLUS or right in ("a", "e", "o")
+        if left_ok and right_ok:
+            return True
+    return False
+
+
+def _has_zh_or_arabic_num(text: str, tokens: tuple[str, ...]) -> bool:
+    for tok in tokens:
+        if tok.isascii() and tok.isdigit():
+            if re.search(rf"(?<!\d){re.escape(tok)}(?!\d)", text):
+                return True
+        elif tok in text:
+            return True
+    return False
+
+
+def find_dropped_num_words(orig: str, baseline_zh: str, revised_zh: str) -> list[str]:
+    """仅用于 --compare-baseline 配对差分模式：原文含独立英文基数词 two..ten（排除 one），
+    旧稿含对应阿拉伯/中文数字但新稿全部丢失时，返回丢失的英文数词列表。
+    """
+    if not orig or not baseline_zh or not revised_zh or baseline_zh == revised_zh:
+        return []
+    orig_clean = strip_marks_and_urls(orig)
+    base_clean = strip_marks_and_urls(baseline_zh)
+    rev_clean = strip_marks_and_urls(revised_zh)
+    if not CJK_RE.search(rev_clean):
+        return []
+    dropped: list[str] = []
+    for word, zh_tokens in EN_CARDINAL_WORDS_2_10.items():
+        if not EN_CARDINAL_WORD_RES[word].search(orig_clean):
+            continue
+        if _has_zh_or_arabic_num(base_clean, zh_tokens) and not _has_zh_or_arabic_num(rev_clean, zh_tokens):
+            dropped.append(word)
+    return dropped
 
 
 def get_translation_options(term_entry: dict[str, Any]) -> tuple[list[str], bool]:
@@ -287,7 +521,7 @@ def count_source_term_hits(orig: str, term_entry: dict[str, Any]) -> tuple[int, 
         slash_pat = re.compile(r"/(?:" + joined + r")/", re.IGNORECASE)
         slash_hits = slash_pat.findall(orig)
         orig_no_slash = slash_pat.sub(" ", orig)
-        cap_pat = re.compile(r"(?<![A-Za-z0-9_])(?:" + joined + r")(?![A-Za-z0-9_])")
+        cap_pat = re.compile(rf"(?<![{WORD_BOUNDARY_CHARS}])(?:" + joined + rf")(?![{WORD_BOUNDARY_CHARS}])")
         cap_hits = cap_pat.findall(orig_no_slash)
         total_hits = len(slash_hits) + len(cap_hits)
         return total_hits, len(slash_hits)
@@ -297,7 +531,7 @@ def count_source_term_hits(orig: str, term_entry: dict[str, Any]) -> tuple[int, 
     else:
         is_cs = aliases_sorted[0][0].isupper() and any(c.islower() for c in aliases_sorted[0])
     flags = 0 if is_cs else re.IGNORECASE
-    pat = re.compile(r"(?<![A-Za-z0-9_])(?:" + joined + r")(?![A-Za-z0-9_])", flags)
+    pat = re.compile(rf"(?<![{WORD_BOUNDARY_CHARS}])(?:" + joined + rf")(?![{WORD_BOUNDARY_CHARS}])", flags)
     hits = pat.findall(orig)
     if not hits:
         return 0, 0
@@ -349,6 +583,8 @@ def check_pack(
     strict_newline: bool = False,
     check_context_terms: bool = False,
     ignore_cjk_space: bool = False,
+    no_zero_cjk_check: bool = False,
+    ignore_bracket_labels: bool = False,
 ) -> dict[str, Any]:
     items = pack.get("items") or []
     matched_terms = pack.get("matched_terms") or []
@@ -356,13 +592,19 @@ def check_pack(
     expected_set = set(expected_ids)
     actual_set = set(trans_map.keys())
 
-    # 收集术语表中明确允许保留的英文斜杠形态，防止误报 W_SLASH_EN_RESIDUAL
+    # 收集术语表中明确允许保留的英文斜杠形态及非中文已知术语译名，防止误报
     allowed_en_slash: set[str] = set()
+    allowed_non_cjk_terms: set[str] = set()
     for t in matched_terms:
         opts, _ = get_translation_options(t)
         for o in opts:
             if o.startswith("/") and o.endswith("/") and len(o) >= 3:
                 allowed_en_slash.add(o[1:-1].strip().lower())
+            if o and not CJK_RE.search(o) and LETTER_LATIN_CYR_RE.search(o):
+                allowed_non_cjk_terms.add(o.strip().lower())
+        for core_opt in extract_core_options(opts):
+            if core_opt and not CJK_RE.search(core_opt) and LETTER_LATIN_CYR_RE.search(core_opt):
+                allowed_non_cjk_terms.add(core_opt.strip().lower())
 
     errors: list[dict[str, Any]] = []
     warnings: list[dict[str, Any]] = []
@@ -389,6 +631,14 @@ def check_pack(
         zh_marks = scan_marks_counter(zh)
         orig_nb = non_br_counter(orig_marks)
         zh_nb = non_br_counter(zh_marks)
+        if ignore_bracket_labels:
+            closing_tags = {
+                m.group(1).lower()
+                for tok in (*orig_nb.keys(), *zh_nb.keys())
+                if (m := BRACKET_CLOSE_TAG_RE.match(tok)) is not None
+            }
+            orig_nb = filter_bracket_labels(orig_nb, closing_tags)
+            zh_nb = filter_bracket_labels(zh_nb, closing_tags)
         if orig_nb != zh_nb:
             errors.append(
                 {
@@ -398,28 +648,53 @@ def check_pack(
                 }
             )
 
-        orig_br = br_count(orig_marks)
-        zh_br = br_count(zh_marks)
-        if orig_br != zh_br:
+        orig_raw_br = sum(n for tok, n in orig_marks.items() if tok.lower() in RAW_BR_TOKENS)
+        zh_raw_br = sum(n for tok, n in zh_marks.items() if tok.lower() in RAW_BR_TOKENS)
+        orig_xml_br = sum(n for tok, n in orig_marks.items() if tok.lower() in XML_BR_TOKENS)
+        zh_xml_br = sum(n for tok, n in zh_marks.items() if tok.lower() in XML_BR_TOKENS)
+        if orig_raw_br != zh_raw_br and orig_xml_br != zh_xml_br:
+            errors.append(
+                {
+                    "code": "E_MARK_MISMATCH",
+                    "uid": uid,
+                    "detail": (
+                        f"<br> 与 XML 转义 &lt;br&gt; 混用/误反转义："
+                        f"原文 (<br>={orig_raw_br}, &lt;br&gt;={orig_xml_br}) vs "
+                        f"译文 (<br>={zh_raw_br}, &lt;br&gt;={zh_xml_br})"
+                    ),
+                }
+            )
+        elif orig_raw_br != zh_raw_br:
             target = errors if strict_newline else warnings
             target.append(
                 {
                     "code": "W_BR_DIFF",
                     "uid": uid,
-                    "detail": f"<br> 数量不一致：原文 {orig_br} vs 译文 {zh_br}",
+                    "detail": f"<br> 数量不一致：原文 {orig_raw_br} vs 译文 {zh_raw_br}",
+                }
+            )
+        elif orig_xml_br != zh_xml_br:
+            target = errors if strict_newline else warnings
+            target.append(
+                {
+                    "code": "W_BR_DIFF",
+                    "uid": uid,
+                    "detail": f"&lt;br&gt; 数量不一致：原文 {orig_xml_br} vs 译文 {zh_xml_br}",
                 }
             )
 
-        orig_nl = orig.count("\n")
-        zh_nl = zh.count("\n")
-        if orig_nl != zh_nl:
+        orig_nl_min, orig_nl_max = newline_count_range(orig)
+        zh_nl_min, zh_nl_max = newline_count_range(zh)
+        if max(orig_nl_min, zh_nl_min) > min(orig_nl_max, zh_nl_max):
             target = errors if strict_newline else warnings
-            extra = "（原文分段/空行已全部丢失）" if (orig_nl > 0 and zh_nl == 0) else ""
+            extra = "（原文分段/空行已全部丢失）" if (orig_nl_min > 0 and zh_nl_max == 0) else ""
+            orig_nl_str = str(orig_nl_min) if orig_nl_min == orig_nl_max else f"{orig_nl_min}..{orig_nl_max}"
+            zh_nl_str = str(zh_nl_min) if zh_nl_min == zh_nl_max else f"{zh_nl_min}..{zh_nl_max}"
             target.append(
                 {
                     "code": "W_NEWLINE_DIFF",
                     "uid": uid,
-                    "detail": f"换行符数量不一致：原文 {orig_nl} vs 译文 {zh_nl}{extra}",
+                    "detail": f"换行符数量不一致：原文 {orig_nl_str} vs 译文 {zh_nl_str}{extra}",
                 }
             )
 
@@ -445,6 +720,43 @@ def check_pack(
                     "code": "W_EN_RESIDUAL",
                     "uid": uid,
                     "detail": f"疑似连续英文残留：{en_runs[:3]}",
+                }
+            )
+
+        non_latin_notes: list[str] = []
+        cyr_hits = CYR_RUN_RE.findall(zh_clean)
+        if cyr_hits:
+            non_latin_notes.append(f"西里尔 {cyr_hits[:3]}")
+        if KANA_CHAR_RE.search(orig_clean):
+            kana_hits = KANA_RUN_RE.findall(zh_clean)
+            if kana_hits:
+                non_latin_notes.append(f"日文假名 {kana_hits[:3]}")
+        if HANGUL_CHAR_RE.search(orig_clean):
+            hangul_hits = HANGUL_RUN_RE.findall(zh_clean)
+            if hangul_hits:
+                non_latin_notes.append(f"韩文 {hangul_hits[:3]}")
+        if non_latin_notes:
+            warnings.append(
+                {
+                    "code": "W_NON_LATIN_RESIDUAL",
+                    "uid": uid,
+                    "detail": "疑似非拉丁外文漏译残留：" + "；".join(non_latin_notes),
+                }
+            )
+
+        if (
+            not no_zero_cjk_check
+            and not en_runs
+            and not non_latin_notes
+            and not CJK_RE.search(zh_clean)
+            and LETTER_LATIN_CYR_RE.search(zh_clean)
+            and not _is_zero_cjk_exempt(zh_clean, allowed_non_cjk_terms, allowed_en_slash)
+        ):
+            warnings.append(
+                {
+                    "code": "W_ZERO_CJK_TRANSLATION",
+                    "uid": uid,
+                    "detail": f"译文不含汉字且含拉丁/西里尔字母（疑似短词未译或英文占位）：{zh_clean.strip()[:40]!r}",
                 }
             )
 
@@ -487,6 +799,22 @@ def check_pack(
             )
 
         if CJK_RE.search(zh_clean):
+            orig_latin_words = {w.lower() for w in STANDALONE_LATIN_WORD_RE.findall(orig_clean)}
+            ime_hits: list[str] = []
+            for m in IME_PINYIN_RE.finditer(zh_clean):
+                tok = m.group(1)
+                if tok in IME_ALLOWLIST or tok in orig_latin_words:
+                    continue
+                if is_pinyin_segmentation(tok) or tok in PINYIN_INITIAL_FRAGMENTS:
+                    ime_hits.append(zh_clean[m.start() - 1 : m.end() + 1])
+            if ime_hits:
+                warnings.append(
+                    {
+                        "code": "W_IME_PINYIN_LEAK",
+                        "uid": uid,
+                        "detail": f"疑似输入法拼音漏键残留：{ime_hits[:3]}",
+                    }
+                )
             if '"' in zh_clean:
                 warnings.append({"code": "W_PUNCT_STYLE", "uid": uid,
                                  "detail": '中文译文去标签后残留英文半角直双引号 `"`，建议统一为中文全角引号“”'})
@@ -656,6 +984,8 @@ def build_baseline_comparison(
     strict_newline: bool,
     check_context_terms: bool,
     ignore_cjk_space: bool = False,
+    no_zero_cjk_check: bool = False,
+    ignore_bracket_labels: bool = False,
 ) -> dict[str, Any]:
     """用完全相同的 QA 参数评测各包内置原译（existing_translation），与试校结果做同口径对照。"""
     base_reports: list[dict[str, Any]] = []
@@ -670,6 +1000,7 @@ def build_baseline_comparison(
     empty_baseline_count = 0
     mod_with_issue = 0
     mod_without_issue = 0
+    paired_warnings: list[dict[str, Any]] = []
 
     for pack, rev_rep in zip(loaded_packs, reviewed_reports):
         items = pack.get("items") or []
@@ -680,6 +1011,8 @@ def build_baseline_comparison(
             strict_newline=strict_newline,
             check_context_terms=check_context_terms,
             ignore_cjk_space=ignore_cjk_space,
+            no_zero_cjk_check=no_zero_cjk_check,
+            ignore_bracket_labels=ignore_bracket_labels,
         )
         base_reports.append(base_rep)
 
@@ -710,6 +1043,18 @@ def build_baseline_comparison(
                     mod_with_issue += 1
                 else:
                     mod_without_issue += 1
+                if uid in merged_trans:
+                    dropped_nums = find_dropped_num_words(str(it.get("original") or ""), btxt, rtxt)
+                    if dropped_nums:
+                        warn_obj = {
+                            "code": "W_NUM_WORD_DROPPED",
+                            "uid": uid,
+                            "detail": f"配对差分提醒：原文含英文数词 {dropped_nums}，原译已译出对应数字但新稿全部丢失，请核对是否误改数量",
+                        }
+                        rev_rep["warnings"].append(warn_obj)
+                        rev_rep["warning_count"] = len(rev_rep["warnings"])
+                        rev_warn_codes["W_NUM_WORD_DROPPED"] += 1
+                        paired_warnings.append({"pack_id": pack.get("pack_id"), **warn_obj})
 
     base_total_err = sum(r["error_count"] for r in base_reports)
     base_total_warn = sum(r["warning_count"] for r in base_reports)
@@ -732,6 +1077,7 @@ def build_baseline_comparison(
             "error_codes": dict(sorted(rev_err_codes.items())),
             "warning_codes": dict(sorted(rev_warn_codes.items())),
         },
+        "paired_warnings": paired_warnings,
         "changes": {
             "total_items": total_items,
             "modified_count": modified_count,
@@ -760,7 +1106,8 @@ def render_diff_markdown(
         "# 同口径试校 QA 与逐条对照",
         "",
         f"> 检验参数（原译与试校稿完全一致）：`strict_newline={options['strict_newline']}`、`check_context_terms={options['check_context_terms']}`、"
-        f"`ignore_cjk_space={options.get('ignore_cjk_space', False)}`",
+        f"`ignore_cjk_space={options.get('ignore_cjk_space', False)}`、`no_zero_cjk_check={options.get('no_zero_cjk_check', False)}`、"
+        f"`ignore_bracket_labels={options.get('ignore_bracket_labels', False)}`",
         "",
         "## 1. 同口径 QA 总览",
         "",
@@ -854,6 +1201,8 @@ def main() -> int:
     parser.add_argument("--strict-newline", action="store_true", help="将换行符与 <br> 差异也升级为硬错误 FAIL（做原译 vs 试校对比时务必两端保持同口径）")
     parser.add_argument("--check-context-terms", action="store_true", help="连同 B 档语境参考术语一并做告警检查（默认仅查 A 档硬术语，避免叙事假阳性）")
     parser.add_argument("--ignore-cjk-space", action="store_true", help="不提示汉字之间的半角空格")
+    parser.add_argument("--no-zero-cjk-check", action="store_true", help="关闭不含汉字译文的 W_ZERO_CJK_TRANSLATION 告警")
+    parser.add_argument("--ignore-bracket-labels", action="store_true", help="对无对应闭合 [/...] 且不含 '=' 的可译方括号文本标签（如 [Start Task]/[Locked]）不报 E_MARK_MISMATCH")
     parser.add_argument("--compare-baseline", action="store_true", help="使用完全相同的 QA 参数同时评测 pack_*.json 内置原译基线，输出同口径对照与改写统计")
     parser.add_argument("--render-diff", type=Path, default=None, help="可选：自动生成同口径 Markdown 逐条对照报告（会自动启用 --compare-baseline）")
     parser.add_argument("--audit-guide", type=Path, default=None, help="可选：核验风格指南 SHA-256 与切包封签是否一致（防切包后倒灌改指南）")
@@ -867,7 +1216,8 @@ def main() -> int:
     if args.audit_dir is not None:
         if (args.export_pz or args.report or args.render_diff or args.compare_baseline
                 or args.audit_guide or args.samples_meta or args.allow_partial or args.propagate_dups
-                or args.strict_newline or args.check_context_terms or args.ignore_cjk_space):
+                or args.strict_newline or args.check_context_terms or args.ignore_cjk_space
+                or args.no_zero_cjk_check or args.ignore_bracket_labels):
             parser.error("--audit-dir 仅汇总二审结果，不支持译文 QA、对照、指南审计或导出参数")
         if not args.audit_dir.is_dir():
             parser.error("--audit-dir 须指向已有的二审结果目录")
@@ -888,9 +1238,17 @@ def main() -> int:
         "strict_newline": args.strict_newline,
         "check_context_terms": args.check_context_terms,
         "ignore_cjk_space": args.ignore_cjk_space,
+        "no_zero_cjk_check": args.no_zero_cjk_check,
+        "ignore_bracket_labels": args.ignore_bracket_labels,
     }
 
-    pack_files = sorted(args.packs_dir.glob("pack_*.json"))
+    try:
+        index_path = args.packs_dir / "index.json"
+        index = json.loads(index_path.read_text(encoding="utf-8-sig")) if index_path.exists() else {}
+        pack_files = pack_paths(args.packs_dir, index)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"错误：读取切包清单失败：{exc}", file=sys.stderr)
+        return 1
     if not pack_files:
         print(f"错误：目录 {args.packs_dir} 下未找到 pack_*.json。", file=sys.stderr)
         return 1
@@ -988,6 +1346,7 @@ def main() -> int:
             merged_trans=merged_trans,
             **qa_options,
         )
+        total_warnings = sum(r["warning_count"] for r in pack_reports)
 
     summary_report: dict[str, Any] = {
         "schema_version": 2,

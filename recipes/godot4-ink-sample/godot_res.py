@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""godot_res.py -- Godot 4.7.2 二进制资源 / .gdc 字节码的只读解析库（供同目录脚本共用）。
+"""godot_res.py -- Godot 4.4–4.7 二进制资源 / .gdc 字节码的只读解析库（供同目录脚本共用）。
 
-依据官方源码（godotengine/godot, tag 4.7.2-stable）逐项对照实现：
+依据官方源码（godotengine/godot, tag 4.4.1-stable / 4.7.2-stable）逐项对照实现：
 
 * 资源容器：`core/io/resource_format_binary.cpp::ResourceLoaderBinary::open()`
     - magic `RSRC`（未压缩）或 `RSCC`（压缩，外包一层 `FileAccessCompressed`）
@@ -24,7 +24,8 @@
     hash(d, s) = d==0 ? 0x1000193 : d；之后 d = (d * 0x1000193) ^ byte（FNV-1，质数 0x1000193）。
 * `.gdc`：`modules/gdscript/gdscript_tokenizer_buffer.cpp::set_code_buffer()`
     `GDSC` + u32 TOKENIZER_VERSION + u32 decompressed_size（0 = 未压缩）+ zstd 数据；
-    解压后：u32 identifier_count / u32 constant_count / u32 token_line_count / u32 token_count，
+    解压后：v100（Godot 4.4）为 5×u32（identifier_count / constant_count / token_line_count / unused / token_count，数据@20），
+    v101+（Godot 4.5+）为 4×u32（identifier_count / constant_count / token_line_count / token_count，数据@16），
     随后 identifier[]（u32 字符数 + 每字符 4 字节，字节 XOR 0xb6），再 constant[]（decode_variant）。
 
 本模块仅做只读解析与反压缩，不写回。
@@ -665,7 +666,7 @@ class OptimizedTranslation:
 # ------------------------------------------------------------------ .gdc read
 
 def decode_gdc(data: bytes) -> dict:
-    """解析 Godot 4 .gdc（GDScriptTokenizerBuffer）。"""
+    """解析 Godot 4 .gdc（GDScriptTokenizerBuffer，支持 v100 / v101+）。"""
     if data[:4] != b"GDSC":
         raise ValueError("not a GDSC buffer")
     version = struct.unpack_from("<I", data, 4)[0]
@@ -677,7 +678,10 @@ def decode_gdc(data: bytes) -> dict:
         contents = zstandard.ZstdDecompressor().decompress(
             data[12:], max_output_size=decompressed_size)
     b = Buf(contents)
-    ident_count, const_count, line_count, token_count = (b.u32(), b.u32(), b.u32(), b.u32())
+    ident_count, const_count, line_count = b.u32(), b.u32(), b.u32()
+    if version == 100:
+        b.u32()  # Godot 4.4 TOKENIZER_VERSION==100: 第 4 个 u32 为 unused（5×u32 头，数据@20）
+    token_count = b.u32()
     identifiers = []
     for _ in range(ident_count):
         n = b.u32()

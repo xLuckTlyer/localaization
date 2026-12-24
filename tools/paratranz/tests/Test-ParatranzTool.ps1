@@ -8,7 +8,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $tool = Join-Path (Split-Path -Parent $PSScriptRoot) 'tools/Invoke-Paratranz.ps1'
-$testRoot = Join-Path $PSScriptRoot ("localization_paratranz_tests_" + [guid]::NewGuid().ToString('N'))
+$testRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("localization_paratranz_tests_" + [guid]::NewGuid().ToString('N'))
 $inputFile = Join-Path $testRoot 'sample.json'
 $stringsOutRoot = Join-Path $testRoot 'strings'
 $global:ParaTranzTestDeleteRequestCount = 0
@@ -28,6 +28,23 @@ function Invoke-WebRequest { throw 'Unexpected offline web request.' }
 
 function Invoke-RestMethod {
     param([string] $Uri, [string] $Method, [hashtable] $Headers, [hashtable] $Form)
+
+    if ($Uri -ceq 'offline://example.invalid/api/projects/940002') {
+        Assert-True ($Method -ceq 'GET') 'Project metadata read must use GET.'
+        if ($PSBoundParameters.ContainsKey('Headers')) {
+            Assert-True ($Headers.Authorization -ceq 'Bearer offline-test-auth') 'Authenticated Project read must send the configured bearer token.'
+            return [pscustomobject] @{ id = 940002; name = 'Private Project'; privacy = 2 }
+        }
+        return [pscustomobject] @{ id = 940002; name = 'Public Project'; privacy = 0 }
+    }
+    if ($Uri -ceq 'offline://example.invalid/api/projects/940002/files') {
+        Assert-True ($Method -ceq 'GET') 'Project files read must use GET.'
+        if ($PSBoundParameters.ContainsKey('Headers')) {
+            Assert-True ($Headers.Authorization -ceq 'Bearer offline-test-auth') 'Authenticated Files read must send the configured bearer token.'
+            return @([pscustomobject] @{ id = 901; name = 'private/strings.json'; visibility = 'private' })
+        }
+        return @([pscustomobject] @{ id = 900; name = 'public/strings.json'; visibility = 'public' })
+    }
 
     if ($Uri -ceq 'offline://example.invalid/api/projects/940001/announcements?page=2&pageSize=7') {
         Assert-True ($Method -ceq 'GET') 'Public announcements must use GET.'
@@ -155,7 +172,19 @@ try {
         return
     }
 
+    # Static contract + offline behavior for OptionalAuth read actions (Project, Files, Announcements)
+    $toolSource = Get-Content -LiteralPath $tool -Raw -Encoding UTF8
+    foreach ($optAction in @('Project', 'Files', 'Announcements')) {
+        $branchPattern = "(?ms)'$optAction'\s*\{\s*\`$response\s*=\s*Invoke-JsonGet\s+-OptionalAuth\s+-Path\b"
+        Assert-True ($toolSource -match $branchPattern) "Invoke-Paratranz.ps1 '$optAction' branch must call Invoke-JsonGet -OptionalAuth."
+    }
+
     $fixtureAuth = $null
+    $publicProject = & $tool -Action Project -ProjectId 940002 -BaseUrl 'offline://example.invalid/api'
+    Assert-True ($publicProject.id -eq 940002 -and $publicProject.privacy -eq 0) 'Project without token must succeed as an unauthenticated public read.'
+    $publicFiles = @(& $tool -Action Files -ProjectId 940002 -BaseUrl 'offline://example.invalid/api')
+    Assert-True ($publicFiles.Count -eq 1 -and $publicFiles[0].visibility -eq 'public') 'Files without token must succeed as an unauthenticated public read.'
+
     $publicArgs = @{ Action = 'Announcements'; ProjectId = 940001; Page = 2; PageSize = 7; BaseUrl = 'offline://example.invalid/api' }
     $publicPage = & $tool @publicArgs
     Assert-True ($publicPage.page -eq 2 -and $publicPage.pageCount -eq 2 -and $publicPage.rowCount -eq 8) 'Announcements should return the requested page with its pagination metadata.'
@@ -165,6 +194,11 @@ try {
     Assert-True ($savedPage.results[0].id -eq 81 -and $savedPage.results[0].internal -eq $false -and $savedPage.pageSize -eq 7) 'Announcements -OutFile must preserve the public response.'
 
     $fixtureAuth = 'offline-test-auth'
+    $privateProject = & $tool -Action Project -ProjectId 940002 -BaseUrl 'offline://example.invalid/api'
+    Assert-True ($privateProject.id -eq 940002 -and $privateProject.privacy -eq 2) 'Project with token must send Bearer auth for privacy=2 projects.'
+    $privateFiles = @(& $tool -Action Files -ProjectId 940002 -BaseUrl 'offline://example.invalid/api')
+    Assert-True ($privateFiles.Count -eq 1 -and $privateFiles[0].visibility -eq 'private') 'Files with token must send Bearer auth for privacy=2 projects.'
+
     $announcementDir = Join-Path $testRoot 'member'
     & $tool -Action Announcements -ProjectId 940001 -PageSize 5 -OutDir $announcementDir -BaseUrl 'offline://example.invalid/api'
     $memberPage = Get-Content -LiteralPath (Join-Path $announcementDir 'announcements.json') -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -285,15 +319,42 @@ try {
         Assert-True ($updateTransResult.message -eq 'Translation updated' -and $updateTransResult.force -eq 'false') 'UpdateFileTranslation should post form force=false after preflight passes.'
     }
 
+    # UpdateString anti-wipe guards: only explicitly bound parameters are emitted
     $updateDryRun = & $tool -Action UpdateString -ProjectId 999999 -StringId 123 -Translation '测试' -DryRun -Force -BaseUrl 'offline://example.invalid/api'
     Assert-True ($updateDryRun.action -eq 'UpdateString') 'UpdateString dry-run should return its action.'
     Assert-True ($updateDryRun.method -eq 'PUT') 'UpdateString dry-run should report PUT.'
     Assert-True ($updateDryRun.body.translation -eq '测试') 'UpdateString dry-run should preserve the translation payload.'
+    Assert-True (-not ($updateDryRun.body.ContainsKey('stage'))) 'UpdateString translation-only dry-run must omit stage.'
+    Assert-True (-not ($updateDryRun.body.ContainsKey('context'))) 'UpdateString translation-only dry-run must omit context.'
 
     $stageDryRun = & $tool -Action UpdateString -ProjectId 999999 -StringId 123 -Stage 2 -DryRun -Force -BaseUrl 'offline://example.invalid/api'
     Assert-True ($stageDryRun.body.stage -eq 2) 'UpdateString dry-run should emit the official stage field.'
-    Assert-True (-not $stageDryRun.body.ContainsKey('translation')) 'Changing only the stage must not clear an existing translation.'
     Assert-True (-not ($stageDryRun.body.ContainsKey('status'))) 'UpdateString dry-run must not emit the retired status field.'
+    Assert-True (-not ($stageDryRun.body.ContainsKey('translation'))) 'UpdateString stage-only dry-run must omit translation instead of sending an empty string.'
+    Assert-True (-not ($stageDryRun.body.ContainsKey('context'))) 'UpdateString stage-only dry-run must omit context.'
+
+    # Regression: stage-only -Stage 0 must NOT wipe online translation with ""
+    $stageZeroDryRun = & $tool -Action UpdateString -ProjectId 999999 -StringId 123 -Stage 0 -DryRun -Force -BaseUrl 'offline://example.invalid/api'
+    Assert-True ($stageZeroDryRun.body.ContainsKey('stage') -and $stageZeroDryRun.body.stage -eq 0) 'UpdateString -Stage 0 must emit stage=0.'
+    Assert-True (-not ($stageZeroDryRun.body.ContainsKey('translation'))) 'UpdateString -Stage 0 without -Translation must NOT inject translation key.'
+    Assert-True (-not ($stageZeroDryRun.body.ContainsKey('context'))) 'UpdateString -Stage 0 without -Context must NOT inject context key.'
+
+    $bothDryRun = & $tool -Action UpdateString -ProjectId 999999 -StringId 123 -Translation '新译文' -Stage 0 -DryRun -Force -BaseUrl 'offline://example.invalid/api'
+    Assert-True ($bothDryRun.body.ContainsKey('translation') -and $bothDryRun.body.translation -ceq '新译文') 'UpdateString with -Translation and -Stage 0 must include translation.'
+    Assert-True ($bothDryRun.body.ContainsKey('stage') -and $bothDryRun.body.stage -eq 0) 'UpdateString with -Translation and -Stage 0 must include stage=0.'
+
+    $explicitEmptyTranslationDryRun = & $tool -Action UpdateString -ProjectId 999999 -StringId 123 -Translation '' -DryRun -Force -BaseUrl 'offline://example.invalid/api'
+    Assert-True ($explicitEmptyTranslationDryRun.body.ContainsKey('translation') -and $explicitEmptyTranslationDryRun.body.translation -ceq '') 'UpdateString with explicit -Translation "" must emit empty translation to distinguish explicit clear from omitted parameter.'
+    Assert-True (-not ($explicitEmptyTranslationDryRun.body.ContainsKey('stage'))) 'UpdateString with explicit -Translation "" only must omit stage.'
+
+    $missingUpdateFieldsGuard = $false
+    try {
+        & $tool -Action UpdateString -ProjectId 999999 -StringId 123 -DryRun -Force -BaseUrl 'offline://example.invalid/api' | Out-Null
+    }
+    catch {
+        $missingUpdateFieldsGuard = $_.Exception.Message -match 'requires -Translation and/or -Stage'
+    }
+    Assert-True $missingUpdateFieldsGuard 'UpdateString without -Translation or -Stage must fail closed instead of sending an empty translation.'
 
     $statusGuardTriggered = $false
     try {

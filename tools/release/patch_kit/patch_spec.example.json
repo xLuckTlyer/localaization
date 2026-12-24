@@ -1,0 +1,70 @@
+{
+  "schemaVersion": 1,
+  "mode": "DiffInstaller",
+  "patchId": "example-game-zh-hans",
+  "gameSlug": "example-game",
+  "gameName": "Example Game",
+  "gameNameZh": "示例游戏",
+  "patchVersion": "2026-06-29_candidate-1",
+  "targetGameVersion": "1.0.0 (Build 1000000)",
+  "steamAppId": "123456",
+  "steamFolderNames": [
+    "Example Game"
+  ],
+  "markerFiles": [
+    "ExampleGame.exe",
+    "ExampleGame_Data/resources.assets"
+  ],
+  "processNames": [
+    "ExampleGame"
+  ],
+  "backupDirName": "_zh_patch_backup_example-game",
+  "launcherNames": {
+    "install": "安装汉化.bat",
+    "uninstall": "卸载汉化.bat"
+  },
+  "origDir": "./work/orig",
+  "targetDir": "./work/target",
+  "autoDiff": false,
+  "diffToolPath": "./tools/xdelta3.exe",
+  "diffEntries": [
+    {
+      "targetRelPath": "ExampleGame_Data/resources.assets",
+      "note": "主资源包差分补丁"
+    }
+  ],
+  "copyEntries": [
+    {
+      "targetRelPath": "ExampleGame_Data/StreamingAssets/lang_config.json",
+      "allowMissingOrig": false,
+      "note": "语言配置文件替换"
+    }
+  ],
+  "addEntries": [
+    {
+      "targetRelPath": "BepInEx/plugins/ExampleZhFont.dll",
+      "allowOverwriteExisting": false,
+      "note": "中文字体回退外挂插件"
+    }
+  ],
+  "runtimeNotes": [
+    "如在游戏内未自动显示简体中文，请前往设置菜单切换语言。",
+    "Steam Deck / Linux 如需加载 BepInEx 外挂，请在 Steam 启动选项中填入：WINEDLLOVERRIDES=\"winhttp=n,b\" %command%"
+  ],
+  "patchInfo": {
+    "storeUrl": "https://store.steampowered.com/app/123456/",
+    "developer": "Example Studio",
+    "publisher": "Example Publishing",
+    "officialLanguages": "English",
+    "summary": "示例游戏的简体中文非官方汉化补丁，仅作为 Patch Kit 数据驱动配置模板参考。",
+    "scope": "界面、对话正文、道具说明与中文字体适配",
+    "limitations": "仅适用于已校验的对应游戏版本；若游戏大版本更新请等待补丁适配。",
+    "knownIssues": "暂无记录",
+    "credits": "示例汉化组",
+    "toolsAndPlatform": "ParaTranz、共享 Patch Kit 发布套件",
+    "thirdPartyNotices": "xdelta3（请按随包实际版本注明许可证，如 xdelta3 3.0.x 为 GPL-2.0，3.1.0+ 为 Apache-2.0）；如随包分发开源字体，请在此写明字体名称、来源与 SIL OFL 1.1 等许可证。",
+    "sourceAccessDate": "2026-06-29",
+    "paratranzUrl": "https://paratranz.cn/projects/0",
+    "buildSource": "patch_spec.example.json"
+  }
+}

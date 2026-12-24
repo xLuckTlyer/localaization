@@ -32,13 +32,16 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
+WORD_BOUNDARY_CHARS = r"A-Za-zÀ-ÖØ-öø-ÿ\u0400-\u04FF0-9_"
+WORD_RE = re.compile(r"[A-Za-zÀ-ÖØ-öø-ÿ\u0400-\u04FF0-9]+(?:['’-][A-Za-zÀ-ÖØ-öø-ÿ\u0400-\u04FF0-9]+)*")
+CYRILLIC_WORD_RE = re.compile(r"[\u0400-\u04FF]+(?:['’-][\u0400-\u04FF]+)*")
 MARK_RE = re.compile(
     r"<<[^>\r\n]{1,120}>>"
     r"|%[A-Za-z_][A-Za-z0-9_]{1,48}%"
     r"|\{[^{}\r\n]{1,64}\}"
     r"|(?<!\d)%(?:\d+\$)?[-+#0]*\d*(?:\.\d+)?[hlL]?[diuoxXfFeEgGcsp](?![A-Za-z0-9_%])"
     r"|</?[A-Za-z][A-Za-z0-9_=-]*(?:[^>\r\n]{0,80})?/?>"
+    r"|&lt;/?[A-Za-z][A-Za-z0-9_=-]*(?:(?!(?:&lt;|&gt;))[^\r\n]){0,80}/?&gt;"
     r"|\[/?[A-Za-z][A-Za-z0-9_=-]*(?:[^\]\r\n]{0,64})?/?\]"
     r"|\\[nrt]"
 )
@@ -216,9 +219,11 @@ def scan_marks(text: str) -> dict[str, int]:
 
 def estimate_tokens(text: str) -> int:
     zh_chars = sum(1 for ch in text if "\u4e00" <= ch <= "\u9fff")
-    en_words = word_count(text)
-    other = max(0, len(text) - zh_chars - en_words * 5)
-    return int(round(zh_chars * 1.5 + en_words * 1.35 + other * 0.35))
+    cyr_chars = sum(1 for ch in text if "\u0400" <= ch <= "\u04FF")
+    cyr_words = len(CYRILLIC_WORD_RE.findall(text))
+    latin_words = max(0, word_count(text) - cyr_words)
+    other = max(0, len(text) - zh_chars - cyr_chars - latin_words * 5)
+    return int(round(zh_chars * 1.5 + cyr_chars * 0.55 + latin_words * 1.35 + other * 0.35))
 
 
 def is_ui_file(filename: str) -> bool:
@@ -386,11 +391,11 @@ def compile_terms(
         for alias in aliases:
             if parsed_zh["slash_wrapped"] and alias[0].isupper() and any(c.islower() for c in alias):
                 pat_slash = re.compile(r"/" + re.escape(alias) + r"/", re.IGNORECASE)
-                pat_cap = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(alias) + r"(?![A-Za-z0-9_])")
+                pat_cap = re.compile(rf"(?<![{WORD_BOUNDARY_CHARS}])" + re.escape(alias) + rf"(?![{WORD_BOUNDARY_CHARS}])")
                 patterns.extend([pat_slash, pat_cap])
             else:
                 flags = 0 if effective_cs else re.IGNORECASE
-                pat_str = r"(?<![A-Za-z0-9_])" + re.escape(alias) + r"(?![A-Za-z0-9_])"
+                pat_str = rf"(?<![{WORD_BOUNDARY_CHARS}])" + re.escape(alias) + rf"(?![{WORD_BOUNDARY_CHARS}])"
                 patterns.append(re.compile(pat_str, flags))
 
         compiled.append(
@@ -460,7 +465,7 @@ def compile_voices(path: Path) -> list[tuple[re.Pattern[str], dict[str, Any]]]:
             for name in names if name and name.strip()
         ]
         if alternatives:
-            pattern = r"(?<![A-Za-z0-9])(?:" + "|".join(alternatives) + r")(?![A-Za-z0-9])"
+            pattern = r"(?<![A-Za-zÀ-ÖØ-öø-ÿ\u0400-\u04FF0-9])(?:" + "|".join(alternatives) + r")(?![A-Za-zÀ-ÖØ-öø-ÿ\u0400-\u04FF0-9])"
             compiled.append((re.compile(pattern, re.IGNORECASE), card))
     return compiled
 
@@ -497,6 +502,7 @@ def build_prompt_texts(
     matched_voices: list[dict[str, Any]] | None = None,
     enable_discovery: bool = False,
     polish_baseline: bool | None = None,
+    reference_card: str = "",
 ) -> tuple[str, str]:
     strict_terms = [t for t in matched_terms if t.get("tier") == "strict"]
     context_terms = [t for t in matched_terms if t.get("tier") != "strict"]
@@ -632,6 +638,13 @@ def build_prompt_texts(
         polish_baseline = not style_guide.strip()
     if polish_baseline:
         fixed.append(POLISH_BASELINE)
+    if reference_card.strip():
+        fixed.append(
+            "## 自定义次级参考卡\n\n"
+            "本参考卡仅为可选自定义次级译风与措辞参考，优先级严格低于官方公告与项目已锁定的《风格指南》；"
+            "凡与官方公告、项目《风格指南》或本批硬术语存在冲突时，必须无条件以官方公告、风格指南与硬术语为准。\n\n"
+            + reference_card.strip()
+        )
     separator = "\n\n---\n\n" if len(fixed) > 1 else "\n\n"
     full_prompt = separator.join([*fixed, gem_body])
 
@@ -751,6 +764,7 @@ def main() -> int:
     parser.add_argument("--files", type=Path, default=None, help="可选：ParaTranz 文件列表 JSON（files.json）")
     parser.add_argument("--terms", nargs="*", default=[], help="可选：一个或多个 ParaTranz 术语分页 JSON（支持通配符）")
     parser.add_argument("--style-guide", type=Path, default=None, help="可选：风格指南 Markdown 文件路径")
+    parser.add_argument("--reference-card", type=Path, default=None, help="可选：自定义次级参考卡 Markdown（置于公告与风格指南之后）")
     baseline = parser.add_mutually_exclusive_group()
     baseline.add_argument("--polish-baseline", action="store_true", help="加入通用中文润色基线（未指定 --style-guide 时默认开启）")
     baseline.add_argument("--no-polish-baseline", dest="polish_baseline", action="store_false", help="关闭通用中文润色基线")
@@ -816,6 +830,12 @@ def main() -> int:
         fixed_meta["drafts_source"] = args.drafts_dir.resolve().name
     if args.announcements:
         fixed_meta["announcements_sha256"] = hashlib.sha256(announcements.encode("utf-8")).hexdigest()
+    reference_card = ""
+    if args.reference_card:
+        ref_bytes = args.reference_card.read_bytes()
+        reference_card = ref_bytes.decode("utf-8-sig")
+        fixed_meta["reference_card_file"] = args.reference_card.name
+        fixed_meta["reference_card_sha256"] = hashlib.sha256(ref_bytes).hexdigest()
     if args.enable_discovery:
         fixed_meta["enable_discovery"] = True
     pack_created_at_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -915,6 +935,7 @@ def main() -> int:
             matched_voices=matched_voices,
             enable_discovery=args.enable_discovery,
             polish_baseline=args.polish_baseline,
+            reference_card=reference_card,
         )
         words_sum = sum(x["words"] for x in chunk)
         est_in_full = estimate_tokens(prompt_full)

@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "local_tools_default_relpath": "tools/local_tools",
+  "local_tools_env_var": "LOCALIZATION_LOCAL_TOOLS_ROOT",
+  "tools": [
+    {
+      "id": "xdelta3",
+      "name": "xdelta3 (VCDIFF binary diff)",
+      "version": "3.0.11",
+      "license": "GPL-2.0",
+      "official_url": "https://github.com/jmacd/xdelta-gpl/releases/tag/v3.0.11",
+      "default_relpath": "xdelta3/xdelta3.exe",
+      "env_var": "LOCALIZATION_XDELTA3_PATH",
+      "path_candidates": [
+        "xdelta3.exe",
+        "xdelta3"
+      ],
+      "expected_sha256": "d81f59b2fe5e8589c0ee9782e231c805084f4d23dfade413903a4cad63b4e342",
+      "sha256_status": "verified",
+      "expected_size_bytes": 617182,
+      "engines": [
+        "common",
+        "unity",
+        "godot"
+      ],
+      "role": "diff_packaging",
+      "required": false,
+      "required_for_engines": [],
+      "notes": "用于 L3 零本体二进制差分打包（按需使用）。由官方发布包 xdelta3-3.0.11-x86_64.exe.zip（SHA-256: eca90daab9cd8388ffa17fb4d6808bb0616cc5d37a7682126485dba1c79f86bf）解压后的 xdelta3-3.0.11-x86_64.exe 重命名为 xdelta3.exe 放置。"
+    },
+    {
+      "id": "gdre_tools",
+      "name": "Godot RE Tools (gdre_tools)",
+      "version": "2.7.1",
+      "license": "MIT",
+      "official_url": "https://github.com/GDRETools/gdsdecomp/releases/tag/v2.7.1",
+      "default_relpath": "gdre/gdre_tools.exe",
+      "env_var": "LOCALIZATION_GDRE_PATH",
+      "path_candidates": [
+        "gdre_tools.exe",
+        "gdre_tools"
+      ],
+      "expected_sha256": "4c31173b08aaa70e918cf1611e2e752e50407a84ac4c4d1521c6c51976459eac",
+      "sha256_status": "verified",
+      "expected_size_bytes": 91507712,
+      "engines": [
+        "godot"
+      ],
+      "role": "godot_extract_probe",
+      "required": true,
+      "required_for_engines": [
+        "godot"
+      ],
+      "notes": "用于 Godot 4 字节码/资源排查与提取。同目录需保留官方发布包中的伴随文件 gdre_tools.pck（核验 SHA-256: d445fc7c8e81da30d9de2369b90cb9c4ff1576a046679c53ffcec79787063124）；Godot 4.7+ 尾目录内嵌 PCK 优先使用共享脚本 recipes/godot4-ink-sample/pck_tool.py。"
+    },
+    {
+      "id": "bepinex_5_x64",
+      "name": "BepInEx 5 (Windows x64 Mono runtime archive)",
+      "version": "5.4.23.5",
+      "license": "MIT",
+      "official_url": "https://github.com/BepInEx/BepInEx/releases/tag/v5.4.23.5",
+      "default_relpath": "bepinex/BepInEx_win_x64.zip",
+      "env_var": "LOCALIZATION_BEPINEX5_ZIP",
+      "path_candidates": [],
+      "expected_sha256": "82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4",
+      "sha256_status": "verified",
+      "expected_size_bytes": 639118,
+      "engines": [
+        "unity"
+      ],
+      "role": "unity_mono_runtime",
+      "required": true,
+      "required_for_engines": [
+        "unity"
+      ],
+      "notes": "用于 Unity Mono 字体/钩子注入运行时干净母包。请将官方原包 BepInEx_win_x64_5.4.23.5.zip 放至默认相对路径（重命名为 BepInEx_win_x64.zip）或通过 LOCALIZATION_BEPINEX5_ZIP 指向；仅修改 AssetBundle/StringTable 且无需 Mono 注入的 Unity 项目可不依赖此包。"
+    }
+  ]
+}

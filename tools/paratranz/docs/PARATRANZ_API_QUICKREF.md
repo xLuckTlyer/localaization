@@ -8,16 +8,16 @@
 
 | Action | GET 端点 | 认证与输出 |
 | --- | --- | --- |
-| Project | `/projects/{id}` | 公开读取，元数据、语言与统计 |
-| Files | `/projects/{id}/files` | 公开读取，文件 ID、名称、计数 |
-| Announcements | `/projects/{id}/announcements?page={page}&pageSize={pageSize}` | 可选认证；匿名只见公开公告，成员可能看到 `internal: true` |
+| Project | `/projects/{id}` | 可选认证（`-OptionalAuth`）；公开项目可匿名读，私密项目（`privacy=2`）需携带令牌，输出元数据、语言与统计 |
+| Files | `/projects/{id}/files` | 可选认证（`-OptionalAuth`）；公开项目可匿名读，私密项目（`privacy=2`）需携带令牌，输出文件 ID、名称、计数 |
+| Announcements | `/projects/{id}/announcements?page={page}&pageSize={pageSize}` | 可选认证（`-OptionalAuth`）；匿名只见公开公告，成员可能看到 `internal: true` |
 | StringsPage | `/projects/{id}/strings?page={page}&pageSize={pageSize}` | 需认证；正数 `-FileId` 追加 `&file={fileId}`，仅取一页 |
 | StringsAll | 同上，循环拉取，不按文件过滤 | 需认证，必须指定 `-OutDir` |
 | Terms | `/projects/{id}/terms?page={page}&pageSize={pageSize}` | 需认证，可加 `-Text`、`-OrderBy` |
 | Artifacts | `/projects/{id}/artifacts` | 需认证，查看导出信息 |
 | DownloadArtifact | `/projects/{id}/artifacts/download` | 需认证，用 `-OutFile` 指定 ZIP，省略时写入当前目录 |
 
-`Project` 和 `Files` 不主动发送认证头。私有项目若拒绝访问，先确认访问方式与权限。单页 JSON 可直接返回或用 `-OutFile` 保存。公告还支持 `-OutDir`，固定写入 `announcements.json`，同时给出时优先 `-OutFile`。
+`Project`、`Files` 和 `Announcements` 均启用 `-OptionalAuth`：未设 `PARATRANZ_TOKEN` 时匿名读取公开项目；已设令牌时自动携带 Bearer 认证，兼容 `privacy=2` 私密项目（匿名访问返回 404）与成员内部公告。单页 JSON 可直接返回或用 `-OutFile` 保存。公告还支持 `-OutDir`，固定写入 `announcements.json`，同时给出时优先 `-OutFile`。
 
 分页从 1 开始，默认请求 1000 条。以响应的 `results`、`page`、`pageSize`、`rowCount`、`pageCount` 为准；服务器可能降低每页上限。公告、术语和文件抽查均需自行逐页读取。不要把当前页长度当作总数。
 
@@ -44,8 +44,9 @@
 
 - `UploadFile` 只新增文件。远端目录加本地文件名构成最终路径；同路径返回 `File exists`，不会追加、合并或覆盖。更新译文和删除文件前脚本会按当前文件列表检查 ID 唯一、路径大小写一致。
 - `UpdateFileTranslation` 可提交仅含变更行的 JSON 数组，例如 `[{"key":"menu.continue","original":"Continue","translation":"继续"}]`。回读时也要核对未列入的词条。区分字面量 `\n` 与真实换行。
-- `-Force` 是执行开关，`-ForceOverwrite` 才把表单 `force=false` 改为 `true`。默认也可能更新已有初译。强制覆盖可能改写已校对乃至锁定的 `stage=9` 条目，并将改动的高阶段条目退回 `stage=1`。必须另行确认影响范围。
-- 单条更新只接受 `-Stage` 为 0、1、2、3、5，拒绝 `-Status`。导入 JSON 时，非空译文省略阶段可能记为 1；显式 0 可以保留预填译文但计为未翻译，2 可能标为争议。以本次回读为准。
+- `-Force` 是执行开关，`-ForceOverwrite` 才把表单 `force=false` 改为 `true`。**双向强置 `stage=1` 陷阱**：`UpdateFileTranslation` 即使在 `force=false` 下，仍会把更新的非空译文强制置为 `stage=1`——既会把 `uid=null, stage=3` 的已校对条目降为 `stage=1`，也会忽略载荷中显式写入的 `"stage": 0` 强升为 `stage=1`（与新建文件 `POST /files` 保留逐条 `stage` 的行为相反）。`-ForceOverwrite` 还会改写已校对乃至锁定的 `stage=9` 条目。受保护条目必须在客户端过滤排除出局部数组，并在批写前以单文件金丝雀回读验证。
+- 单条更新只接受 `-Stage` 为 0、1、2、3、5，拒绝 `-Status`；脚本仅将显式传入的 `-Translation` / `-Stage` 写入请求体，仅改阶段不会误发空译文清空线上文本（确需清空再显式传 `-Translation ''`）。新建导入文件（`POST /files`）时，非空译文省略阶段记为 1；显式 `"stage": 0` 可保留预填译文但计为未翻译，2 可能标为争议。以本次回读为准。
+- 共译建议评论流（参考端点，尚未封装为脚本 Action）：`GET /comments?project={id}&type=text&tid={stringId}` 读取词条评论，`POST /comments`（JSON 体 `{"project": id, "type": "text", "tid": stringId, "content": "..."}`）发表审校建议；实测 `POST /comments` 对目标词条的 `translation`、`stage`、`uid`、`updatedAt` 与 `version` 零副作用，适合对他人已编辑或争议词条留建议（发表前先 `GET` 去重，写入仍需人工确认）。
 - 空原文或仅含标记的词条可能被隐藏。按文件比对 `total`、`hidden` 和实际可见数。`context` 的 HTML 转义和标签大小写可能变化；应逐项核对，不能因此忽略原文或译文差异。
 
 ### 项目和术语

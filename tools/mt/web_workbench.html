@@ -145,10 +145,19 @@
 
 <script>
 (() => {
-  const MARK_RE = /<<[^>\r\n]{1,120}>>|%[A-Za-z_][A-Za-z0-9_]{1,48}%|\{[^{}\r\n]{1,64}\}|(?<!\d)%(?:\d+\$)?[-+#0]*\d*(?:\.\d+)?[hlL]?[diuoxXfFeEgGcsp](?![A-Za-z0-9_%])|<\/?[A-Za-z][A-Za-z0-9_=-]*(?:[^>\r\n]{0,80})?\/?>|\[\/?[A-Za-z][A-Za-z0-9_=-]*(?:[^\]\r\n]{0,64})?\/?\]|\\[nrt]/g;
+  const MARK_RE = /<<[^>\r\n]{1,120}>>|%[A-Za-z_][A-Za-z0-9_]{1,48}%|\{[^{}\r\n]{1,64}\}|(?<!\d)%(?:\d+\$)?[-+#0]*\d*(?:\.\d+)?[hlL]?[diuoxXfFeEgGcsp](?![A-Za-z0-9_%])|<\/?[A-Za-z][A-Za-z0-9_=-]*(?:[^>\r\n]{0,80})?\/?>|&lt;\/?[A-Za-z][A-Za-z0-9_=-]*(?:(?!(?:&lt;|&gt;))[^\r\n]){0,80}\/?&gt;|\[\/?[A-Za-z][A-Za-z0-9_=-]*(?:[^\]\r\n]{0,64})?\/?\]|\\[nrt]/g;
+  const RAW_BR_TOKENS = new Set(['<br>', '<br/>', '<br />']);
+  const XML_BR_TOKENS = new Set(['&lt;br&gt;', '&lt;br/&gt;', '&lt;br /&gt;']);
+  const HTML_NAMED_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0', ndash: '–', mdash: '—', hellip: '…', lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”' };
   const URL_RE = /https?:\/\/\S+/gi;
   const NUMBER_RE = /(?<![A-Za-z0-9_])\d+(?:[.,]\d+)?(?![A-Za-z0-9_])/g;
   const EN_RUN_RE = /\b[A-Za-z]{2,}(?:\s+[A-Za-z]{2,}){2,}\b/g;
+  const CYR_RUN_RE = /[\u0400-\u04FF]{2,}/g;
+  const KANA_CHAR_RE = /[\u3040-\u309F\u30A0-\u30FF]/;
+  const KANA_RUN_RE = /[\u3040-\u309F\u30A0-\u30FF]{2,}/g;
+  const HANGUL_CHAR_RE = /[\uAC00-\uD7AF]/;
+  const HANGUL_RUN_RE = /[\uAC00-\uD7AF]{2,}/g;
+  const WORD_BOUNDARY_CHARS = 'A-Za-zÀ-ÖØ-öø-ÿ\\u0400-\\u04FF0-9_';
   const SLASH_EN_RE = /(?<![A-Za-z0-9_:/])\/([A-Za-z][A-Za-z0-9' -]{1,32})\/(?![A-Za-z0-9_/])/g;
   const SLASH_SPAN_RE = /(?<![A-Za-z0-9_:/])\/(?!\s)[^/\r\n]{1,64}(?<!\s)\/(?![A-Za-z0-9_/])/g;
   const STAR_SPAN_RE = /(?<!\*)\*(?!\s)[^*\r\n]{1,64}(?<!\s)\*(?!\*)/g;
@@ -172,21 +181,41 @@
 
   function countMarks(str) {
     const map = {};
-    let br = 0;
+    let rawBr = 0;
+    let xmlBr = 0;
     const m = (str || '').match(MARK_RE) || [];
     for (const tok of m) {
       const low = tok.toLowerCase();
-      if (low === '<br>' || low === '<br/>' || low === '<br />') {
-        br += 1;
+      if (RAW_BR_TOKENS.has(low)) {
+        rawBr += 1;
+        continue;
+      }
+      if (XML_BR_TOKENS.has(low)) {
+        xmlBr += 1;
         continue;
       }
       map[tok] = (map[tok] || 0) + 1;
     }
-    return { map, br };
+    return { map, rawBr, xmlBr };
+  }
+
+  function countNewlines(str) {
+    return ((str || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').match(/\n/g) || []).length;
+  }
+
+  function decodeHtmlEntities(str) {
+    return (str || '').replace(/&(#\d+|#x[0-9a-fA-F]+|[a-zA-Z]+);/g, (full, body) => {
+      if (body[0] === '#') {
+        const cp = body[1].toLowerCase() === 'x' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+        return Number.isFinite(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full;
+      }
+      const mapped = HTML_NAMED_ENTITIES[body.toLowerCase()];
+      return mapped !== undefined ? mapped : full;
+    });
   }
 
   function stripMarksAndUrls(str) {
-    return (str || '').replace(MARK_RE, '\t').replace(URL_RE, '\t');
+    return decodeHtmlEntities((str || '').replace(MARK_RE, '\t').replace(URL_RE, '\t'));
   }
 
   function sameCounter(a, b) {
@@ -331,11 +360,15 @@
       if (!sameCounter(m1.map, m2.map)) {
         errors.push({ uid, code: 'E_MARK_MISMATCH', detail: `标记计数不一致：原文 ${JSON.stringify(m1.map)} vs 译文 ${JSON.stringify(m2.map)}` });
       }
-      if (m1.br !== m2.br) {
-        (strictNewline ? errors : warnings).push({ uid, code: 'W_BR_DIFF', detail: `<br> 数量不同：原文 ${m1.br} vs 译文 ${m2.br}` });
+      if (m1.rawBr !== m2.rawBr && m1.xmlBr !== m2.xmlBr) {
+        errors.push({ uid, code: 'E_MARK_MISMATCH', detail: `<br> 与 XML 转义 &lt;br&gt; 混用/误反转义：原文 (<br>=${m1.rawBr}, &lt;br&gt;=${m1.xmlBr}) vs 译文 (<br>=${m2.rawBr}, &lt;br&gt;=${m2.xmlBr})` });
+      } else if (m1.rawBr !== m2.rawBr) {
+        (strictNewline ? errors : warnings).push({ uid, code: 'W_BR_DIFF', detail: `<br> 数量不同：原文 ${m1.rawBr} vs 译文 ${m2.rawBr}` });
+      } else if (m1.xmlBr !== m2.xmlBr) {
+        (strictNewline ? errors : warnings).push({ uid, code: 'W_BR_DIFF', detail: `&lt;br&gt; 数量不同：原文 ${m1.xmlBr} vs 译文 ${m2.xmlBr}` });
       }
-      const nl1 = (orig.match(/\n/g) || []).length;
-      const nl2 = (zh.match(/\n/g) || []).length;
+      const nl1 = countNewlines(orig);
+      const nl2 = countNewlines(zh);
       if (nl1 !== nl2) {
         const extra = (nl1 > 0 && nl2 === 0) ? '（原文分段/空行已全部丢失）' : '';
         (strictNewline ? errors : warnings).push({ uid, code: 'W_NEWLINE_DIFF', detail: `换行数不同：原文 ${nl1} vs 译文 ${nl2}${extra}` });
@@ -358,6 +391,21 @@
       const enRuns = zhClean.match(EN_RUN_RE) || [];
       if (enRuns.length) {
         warnings.push({ uid, code: 'W_EN_RESIDUAL', detail: `疑似连续英文残留：${enRuns.slice(0, 3).join(' | ')}` });
+      }
+
+      const nonLatinNotes = [];
+      const cyrHits = zhClean.match(CYR_RUN_RE) || [];
+      if (cyrHits.length) nonLatinNotes.push(`西里尔 ${cyrHits.slice(0, 3).join(', ')}`);
+      if (KANA_CHAR_RE.test(origClean)) {
+        const kanaHits = zhClean.match(KANA_RUN_RE) || [];
+        if (kanaHits.length) nonLatinNotes.push(`日文假名 ${kanaHits.slice(0, 3).join(', ')}`);
+      }
+      if (HANGUL_CHAR_RE.test(origClean)) {
+        const hangulHits = zhClean.match(HANGUL_RUN_RE) || [];
+        if (hangulHits.length) nonLatinNotes.push(`韩文 ${hangulHits.slice(0, 3).join(', ')}`);
+      }
+      if (nonLatinNotes.length) {
+        warnings.push({ uid, code: 'W_NON_LATIN_RESIDUAL', detail: `疑似非拉丁外文漏译残留：${nonLatinNotes.join('；')}` });
       }
 
       const slashEnHits = [];
@@ -410,11 +458,11 @@
         if (t.slash_wrapped && /^[A-Z]/.test(aliases[0]) && /[a-z]/.test(aliases[0])) {
           const slashRe = new RegExp(`/(?:${joined})/`, 'gi');
           slashSrcHits = (orig.match(slashRe) || []).length;
-          const capRe = new RegExp(`(?<![A-Za-z0-9_])(?:${joined})(?![A-Za-z0-9_])`, 'g');
+          const capRe = new RegExp(`(?<![${WORD_BOUNDARY_CHARS}])(?:${joined})(?![${WORD_BOUNDARY_CHARS}])`, 'g');
           const cHits = (orig.replace(slashRe, ' ').match(capRe) || []).length;
           srcHits = slashSrcHits + cHits;
         } else {
-          const srcRe = new RegExp(`(?<![A-Za-z0-9_])(?:${joined})(?![A-Za-z0-9_])`, cs ? 'g' : 'gi');
+          const srcRe = new RegExp(`(?<![${WORD_BOUNDARY_CHARS}])(?:${joined})(?![${WORD_BOUNDARY_CHARS}])`, cs ? 'g' : 'gi');
           srcHits = (orig.match(srcRe) || []).length;
           if (srcHits) {
             const slashRe = new RegExp(`/(?:${joined})/`, cs ? 'g' : 'gi');

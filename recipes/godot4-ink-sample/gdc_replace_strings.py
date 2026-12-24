@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 r"""按照 TSV 修订工作树内的 .gdc 字符串常量，回读检查常量差异。
 
+支持 Godot 4.4（v100，5×u32 头含 unused 字段）与 4.5+（v101+，4×u32 头）。
 --source 为只读基准，--tree 必须是独立副本。列序 string、zh、note、file，
 后两列可省。file 是相对路径 glob；空值扩大到全树。"""
 
@@ -74,10 +75,23 @@ def load_contents(data: bytes):
         data[12:], max_output_size=dsz)
 
 
-def validate(contents: bytes) -> None:
+def _read_header_counts(b: G.Buf, version: int) -> tuple[int, int, int, int]:
+    """读取 .gdc 解压后头部的 (ident_count, const_count, line_count, token_count)。
+
+    Godot 4.4 TOKENIZER_VERSION==100 为 5×u32（[ident][const][line][unused][token]，数据@20）；
+    Godot 4.5+ TOKENIZER_VERSION>=101 为 4×u32（[ident][const][line][token]，数据@16）。
+    """
+    ident_count, const_count, line_count = b.u32(), b.u32(), b.u32()
+    if version == 100:
+        b.u32()  # unused（原样保留在 contents 切片中）
+    token_count = b.u32()
+    return ident_count, const_count, line_count, token_count
+
+
+def validate(contents: bytes, version: int = 101) -> None:
     """按 set_code_buffer 读侧走完整个逻辑流，断言恰好消费完（total_len == 0）。"""
     b = G.Buf(contents, 0)
-    ident_count, const_count, line_count, token_count = b.u32(), b.u32(), b.u32(), b.u32()
+    ident_count, const_count, line_count, token_count = _read_header_counts(b, version)
     for _ in range(ident_count):
         n = b.u32()
         for _ in range(n):
@@ -87,6 +101,8 @@ def validate(contents: bytes) -> None:
     for _ in range(2 * line_count):  # token_lines[] + token_columns[]：(index, value) 各 u32
         b.take(8)
     for _ in range(token_count):
+        if b.p >= len(contents):
+            raise ValueError(f"truncated token stream at {b.p} of {len(contents)}")
         b.take(8 if (contents[b.p] & TOKEN_BYTE_MASK) else 5)
     if b.p != len(contents):
         raise ValueError(f"structural mismatch: consumed {b.p} of {len(contents)}")
@@ -96,9 +112,7 @@ def patch(data: bytes, mapping: dict) -> tuple:
     """返回 (new_data, applied)；applied = [{"index","old","new"}]（按常量下标）。"""
     version, dsz, contents = load_contents(data)
     b = G.Buf(contents, 0)
-    ident_count, const_count = b.u32(), b.u32()
-    b.u32()
-    b.u32()  # token_line_count / token_count 不改动，跳过
+    ident_count, const_count, _line_count, _token_count = _read_header_counts(b, version)
     for _ in range(ident_count):
         n = b.u32()
         for _ in range(n):
@@ -119,7 +133,7 @@ def patch(data: bytes, mapping: dict) -> tuple:
         applied.append({"index": ci, "old": old, "new": new})
     out += contents[prev:]
     new_contents = bytes(out)
-    validate(new_contents)
+    validate(new_contents, version=version)
     header = b"GDSC" + struct.pack("<II", version, len(new_contents) if dsz else 0)
     if dsz:
         import zstandard
@@ -131,10 +145,9 @@ def patch(data: bytes, mapping: dict) -> tuple:
 
 def read_constants(data: bytes) -> dict:
     version, dsz, contents = load_contents(data)
-    validate(contents)
+    validate(contents, version=version)
     b = G.Buf(contents, 0)
-    ident_count, const_count = b.u32(), b.u32()
-    line_count, token_count = b.u32(), b.u32()
+    ident_count, const_count, line_count, token_count = _read_header_counts(b, version)
     for _ in range(ident_count):
         n = b.u32()
         for _ in range(n):
@@ -180,7 +193,9 @@ def main(argv=None):
         raise SystemExit(f"no .gdc found under source {a.source}")
     for path in src_files:
         srel = os.path.relpath(path, a.source).replace("\\", "/")
-        for k, v in read_constants(open(path, "rb").read())["constants"]:
+        with open(path, "rb") as fh:
+            src_data = fh.read()
+        for k, v in read_constants(src_data)["constants"]:
             if k == "STRING":
                 en_occ[v] += 1
                 en_occ_files[v].add(srel)
@@ -191,13 +206,16 @@ def main(argv=None):
     for path in files:
         rel = os.path.relpath(path, a.tree).replace("\\", "/")
         fm = {en: zh for en, zh in mapping.items() if scope_match(scopes.get(en, ""), rel)}
-        data = open(path, "rb").read()
+        with open(path, "rb") as fh:
+            data = fh.read()
         before = read_constants(data)
         new_data, applied = patch(data, fm)
         if applied:
             with open(path, "wb") as fh:
                 fh.write(new_data)
-        after = read_constants(open(path, "rb").read())
+        with open(path, "rb") as fh:
+            after_data = fh.read()
+        after = read_constants(after_data)
 
         cb, ca = before["constants"], after["constants"]
         for k, v in ca:

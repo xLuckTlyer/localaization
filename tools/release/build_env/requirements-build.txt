@@ -1,0 +1,25 @@
+# ==============================================================================
+# 本地化开发者构建端 Python 依赖清单（requirements-build.txt）
+# ==============================================================================
+# 重要声明：
+# 1. 本清单仅用于【开发者本机构建/打包端】，玩家端严禁要求安装 Python 或 pip。
+# 2. 共享纯文本翻译与校对产线（tools/mt/）
+#    以及本目录的自检脚本 check_build_env.py 保持纯 Python 3 标准库零依赖。
+# 3. 引擎分组标签格式 `# [engine:...]` 既符合 pip 注释语法，也供 check_build_env.py
+#    按引擎过滤和校验本机已装版本。
+#
+# 按需安装示例（仅开发者端）：
+#   pip install -r tools/release/build_env/requirements-build.txt
+# ==============================================================================
+
+# [engine:godot,renpy]
+fonttools>=4.50.0,<5.0.0  # 字体子集化、补字与字形覆盖率闸门（本地实测基线 4.63.0）
+
+# [engine:godot]
+zstandard>=0.22.0,<1.0.0  # Godot 4 RSCC / GDSC Zstd 资源解压与回压（本地实测基线 0.25.0）
+
+# [engine:unity]
+UnityPy>=1.20.0,<2.0.0  # Unity AssetBundle / StringTable 资源提取与回写（本地实测基线 1.25.3）
+
+# [engine:common]
+Pillow>=10.0.0,<13.0.0  # S5 冒烟后台窗口截图 capture_window.py 与贴图检查（本地实测基线 12.3.0）

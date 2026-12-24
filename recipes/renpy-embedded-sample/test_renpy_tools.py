@@ -17,6 +17,7 @@ TOOLS = Path(__file__).resolve().parent
 SCAN = "rpy_embedded_scan.py"
 PATCH = "rpy_source_patcher.py"
 GATE = "rpy_patch_gate.py"
+BILINGUAL = "build_bilingual_tl.py"
 SAFE, RISK, SKIP = "SAFE_DISPLAY", "RISK_LOGIC_KEY", "SKIP_CODE"
 
 
@@ -558,6 +559,183 @@ class RenPyCLI(unittest.TestCase):
         self.assertTrue(all(w["file"] == "tl/zh/warnings.rpy" for w in warnings))
         missing, = [w for w in warnings if w["code"] == "missing_source"]
         self.assertEqual(missing["line"], 6)
+
+
+class BuildBilingualExtraStrings(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.stage_game = self.root / "stage" / "game"
+        self.out = self.root / "bilingual_out"
+        self.report = self.root / "gate.json"
+        put(
+            self.stage_game / "tl/chinese/dialogue.rpy",
+            strings(("Open the gate.", "打开铁门。"), ("Yes", "是"), lang="chinese"),
+        )
+
+    def run_bilingual(self, *extra_args, exit_code=0):
+        result = subprocess.run(
+            [
+                sys.executable, "-B", "-X", "utf8", str(TOOLS / BILINGUAL),
+                "--stage-game", str(self.stage_game),
+                "--out", str(self.out),
+                "--samples", "1",
+                *map(str, extra_args),
+            ],
+            cwd=self.root, capture_output=True, encoding="utf-8", timeout=20,
+        )
+        self.assertEqual(result.returncode, exit_code, f"{result.args}\n{result.stdout}\n{result.stderr}")
+        return load(self.out / "selfcheck.json"), result.stdout
+
+    def assert_merged_gate_clean(self, extra_name="00_extra_lang.rpy"):
+        merged = self.root / "merged_stage" / "game"
+        put(merged / extra_name, (self.stage_game / extra_name).read_text(encoding="utf-8"))
+        out_tree = self.out / "tree" / "tl" / "bilingual"
+        for p in out_tree.rglob("*.rpy"):
+            rel = p.relative_to(out_tree)
+            put(merged / "tl" / "bilingual" / rel, p.read_text(encoding="utf-8"))
+        gate_res = subprocess.run(
+            [
+                sys.executable, "-B", "-X", "utf8", str(TOOLS / GATE),
+                "--stage", str(merged),
+                "--report", str(self.report),
+            ],
+            cwd=self.root, capture_output=True, encoding="utf-8", timeout=20,
+        )
+        self.assertEqual(gate_res.returncode, 0, f"{gate_res.stdout}\n{gate_res.stderr}")
+        dup_errors = [e for e in load(self.report)["errors"] if e["code"] == "duplicate_old"]
+        self.assertEqual(dup_errors, [])
+
+    def test_extra_strings_full_bilingual_coverage_skips_duplicate_file(self):
+        src = (
+            "init python:\n"
+            "    config.language = 'chinese'\n\n"
+            "translate chinese strings:\n"
+            '    old "Language:"\n'
+            '    new "语言："\n\n'
+            '    old "Standard"\n'
+            '    new "标准"\n\n'
+            '    old "Say \\"Hi\\""\n'
+            '    new "打招呼"\n\n'
+            "translate bilingual strings:\n"
+            '    old "Language:"\n'
+            '    new "语言："\n\n'
+            '    old "Standard"\n'
+            '    new "标准"\n\n'
+            "    old 'Say \"Hi\"'\n"
+            '    new "打招呼"\n'
+        )
+        put(self.stage_game / "00_extra_lang.rpy", src)
+        # 若 --out 已有上次残留的同名文件，也应一并清理，避免遗留重键
+        stale = put(self.out / "tree/tl/bilingual/00_extra_lang.rpy", "translate bilingual strings:\n")
+
+        selfcheck, stdout = self.run_bilingual("--extra-strings", "00_extra_lang.rpy")
+        self.assertTrue(selfcheck["assertions"]["ok"], selfcheck["assertions"])
+        self.assertEqual(selfcheck["assertions"]["entries_mismatch"], [])
+        self.assertEqual(selfcheck["files"]["extra_strings_rpy"], 0)
+        self.assertFalse(stale.exists())
+        self.assertTrue((self.out / "tree/tl/bilingual/dialogue.rpy").is_file())
+        self.assertEqual(
+            selfcheck["extra_strings"],
+            [{
+                "src": "00_extra_lang.rpy",
+                "out": "00_extra_lang.rpy",
+                "entries": 0,
+                "appended": 0,
+                "skipped_existing_target": 3,
+                "written": False,
+            }],
+        )
+        self.assertIn("跳过写出", stdout)
+        self.assert_merged_gate_clean()
+
+    def test_extra_strings_partial_bilingual_coverage_outputs_only_missing_keys(self):
+        src = (
+            "init python:\n"
+            "    config.language = 'chinese'\n\n"
+            "translate chinese strings:\n"
+            '    old "Language:"\n'
+            '    new "语言："\n\n'
+            '    old "Standard"\n'
+            '    new "标准"\n\n'
+            '    old "Compact"\n'
+            '    new "紧凑"\n\n'
+            "translate bilingual strings:\n"
+            '    old "Language:"\n'
+            '    new "语言："\n\n'
+            '    old "Standard"\n'
+            '    new "标准"\n'
+        )
+        put(self.stage_game / "00_extra_lang.rpy", src)
+
+        selfcheck, _stdout = self.run_bilingual("--extra-strings", "00_extra_lang.rpy")
+        self.assertTrue(selfcheck["assertions"]["ok"], selfcheck["assertions"])
+        self.assertEqual(selfcheck["assertions"]["entries_mismatch"], [])
+        self.assertEqual(selfcheck["files"]["extra_strings_rpy"], 1)
+        self.assertEqual(
+            selfcheck["extra_strings"],
+            [{
+                "src": "00_extra_lang.rpy",
+                "out": "00_extra_lang.rpy",
+                "entries": 1,
+                "appended": 1,
+                "skipped_existing_target": 2,
+                "written": True,
+            }],
+        )
+        out_file = self.out / "tree/tl/bilingual/00_extra_lang.rpy"
+        self.assertTrue(out_file.is_file())
+        text = out_file.read_text(encoding="utf-8")
+        self.assertIn("translate bilingual strings:", text)
+        self.assertIn('old "Compact"', text)
+        self.assertIn(r'new "紧凑\n{size=-6}{color=#9c8f81}Compact{/color}{/size}"', text)
+        self.assertNotIn('old "Language:"', text)
+        self.assertNotIn('old "Standard"', text)
+        self.assertNotIn("init python:", text)
+        self.assert_merged_gate_clean()
+
+    def test_extra_strings_without_bilingual_block_zero_regression(self):
+        src = (
+            "init python:\n"
+            "    config.language = 'chinese'\n\n"
+            "translate chinese strings:\n"
+            '    old "Language:"\n'
+            '    new "语言："\n\n'
+            '    old "Standard"\n'
+            '    new "标准"\n\n'
+            '    old "Compact"\n'
+            '    new "紧凑"\n'
+        )
+        put(self.stage_game / "00_extra_lang.rpy", src)
+
+        selfcheck, _stdout = self.run_bilingual("--extra-strings", "00_extra_lang.rpy")
+        self.assertTrue(selfcheck["assertions"]["ok"], selfcheck["assertions"])
+        self.assertEqual(selfcheck["assertions"]["entries_mismatch"], [])
+        self.assertEqual(selfcheck["files"]["extra_strings_rpy"], 1)
+        self.assertEqual(
+            selfcheck["extra_strings"],
+            [{
+                "src": "00_extra_lang.rpy",
+                "out": "00_extra_lang.rpy",
+                "entries": 3,
+                "appended": 3,
+                "skipped_existing_target": 0,
+                "written": True,
+            }],
+        )
+        out_file = self.out / "tree/tl/bilingual/00_extra_lang.rpy"
+        first_bytes = out_file.read_bytes()
+        text = first_bytes.decode("utf-8")
+        self.assertNotIn("init python:", text)
+        for old, zh in (("Language:", "语言："), ("Standard", "标准"), ("Compact", "紧凑")):
+            self.assertIn(f'old "{old}"', text)
+            self.assertIn(f'new "{zh}\\n{{size=-6}}{{color=#9c8f81}}{old}{{/color}}{{/size}}"', text)
+        self.assert_merged_gate_clean()
+
+        # 二次复跑逐字节一致（幂等）
+        self.run_bilingual("--extra-strings", "00_extra_lang.rpy")
+        self.assertEqual(out_file.read_bytes(), first_bytes)
 
 
 if __name__ == "__main__":

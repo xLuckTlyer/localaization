@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -25,7 +26,9 @@ import build_web_packs as bwp  # noqa: E402
 import extract_style_samples as ess  # noqa: E402
 import inspect_pz_snapshot as ips  # noqa: E402
 import qa_check as qc  # noqa: E402
+import render_script as rsc  # noqa: E402
 import run_mt_api as api  # noqa: E402
+import style_lint as sl  # noqa: E402
 
 
 class TestMtToolkit(unittest.TestCase):
@@ -101,7 +104,7 @@ class TestMtToolkit(unittest.TestCase):
 
             res = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(TOOL_DIR / "extract_style_samples.py"),
                     "--strings", str(src),
                     "--min-stage", "9",
@@ -174,7 +177,7 @@ class TestMtToolkit(unittest.TestCase):
             packs_dir = root / "packs"
             res = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(TOOL_DIR / "build_web_packs.py"),
                     "--strings", str(root / "strings.json"),
                     "--terms", str(root / "terms.json"),
@@ -219,7 +222,7 @@ class TestMtToolkit(unittest.TestCase):
             filtered_dir = root / "packs_filtered"
             res_f = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(TOOL_DIR / "build_web_packs.py"),
                     "--strings", str(root / "strings.json"),
                     "--key-filter", "evBBB2",
@@ -348,7 +351,7 @@ class TestMtToolkit(unittest.TestCase):
 
             res = subprocess.run(
                 [
-                    sys.executable,
+                    sys.executable, "-B",
                     str(TOOL_DIR / "qa_check.py"),
                     "--packs-dir", str(packs_dir),
                     "--trans-dir", str(trans_dir),
@@ -398,7 +401,7 @@ class TestMtToolkit(unittest.TestCase):
             inv_json = root / "inv.json"
             r_inv = subprocess.run(
                 [
-                    sys.executable, str(TOOL_DIR / "inspect_pz_snapshot.py"),
+                    sys.executable, "-B", str(TOOL_DIR / "inspect_pz_snapshot.py"),
                     "--strings", str(pz / "s*.json"),
                     "--terms", str(pz / "terms*.json"),
                     "--target-stages", "1",
@@ -418,7 +421,7 @@ class TestMtToolkit(unittest.TestCase):
             samples_md = root / "samples.md"
             r_ext = subprocess.run(
                 [
-                    sys.executable, str(TOOL_DIR / "extract_style_samples.py"),
+                    sys.executable, "-B", str(TOOL_DIR / "extract_style_samples.py"),
                     "--strings", str(pz / "s*.json"),
                     "--terms", str(pz / "terms*.json"),
                     "--min-stage", "9",
@@ -438,7 +441,7 @@ class TestMtToolkit(unittest.TestCase):
             packs_dir = root / "packs"
             r_pack = subprocess.run(
                 [
-                    sys.executable, str(TOOL_DIR / "build_web_packs.py"),
+                    sys.executable, "-B", str(TOOL_DIR / "build_web_packs.py"),
                     "--strings", str(pz / "s*.json"),
                     "--terms", str(pz / "terms*.json"),
                     "--style-guide", str(guide_path),
@@ -466,7 +469,7 @@ class TestMtToolkit(unittest.TestCase):
             diff_md_path = root / "diff.md"
             r_qa = subprocess.run(
                 [
-                    sys.executable, str(TOOL_DIR / "qa_check.py"),
+                    sys.executable, "-B", str(TOOL_DIR / "qa_check.py"),
                     "--packs-dir", str(packs_dir),
                     "--trans-dir", str(out_dir),
                     "--strict-newline",
@@ -493,7 +496,7 @@ class TestMtToolkit(unittest.TestCase):
             qa_tamper_path = root / "qa_tamper.json"
             r_qa2 = subprocess.run(
                 [
-                    sys.executable, str(TOOL_DIR / "qa_check.py"),
+                    sys.executable, "-B", str(TOOL_DIR / "qa_check.py"),
                     "--packs-dir", str(packs_dir),
                     "--trans-dir", str(out_dir),
                     "--strict-newline",
@@ -542,7 +545,7 @@ class TestMtAutomation(unittest.TestCase):
         return json.loads(path.read_text(encoding="utf-8-sig"))
 
     def cli(self, script, *args, expected=0):
-        result = subprocess.run([sys.executable, TOOL_DIR / script, *args], capture_output=True)
+        result = subprocess.run([sys.executable, "-B", TOOL_DIR / script, *args], capture_output=True)
         self.assertEqual(result.returncode, expected, (result.stdout, result.stderr))
 
     def build(self, rows, *args, with_guide=True):
@@ -730,7 +733,7 @@ class TestMtAutomation(unittest.TestCase):
             dict(id=3, file="demo.json", stage=1, original="Three.", translation="旧3"),
         ])
         res = subprocess.run(
-            [sys.executable, TOOL_DIR / "build_web_packs.py", "--strings", limited_src, "--mode", "audit",
+            [sys.executable, "-B", TOOL_DIR / "build_web_packs.py", "--strings", limited_src, "--mode", "audit",
              "--drafts-dir", drafts, "--limit-items", "2", "--out-dir", self.root / "packs_lim"],
             capture_output=True, text=True, encoding="utf-8",
             env={**os.environ, "PYTHONUTF8": "1"},
@@ -761,7 +764,7 @@ class TestMtAutomation(unittest.TestCase):
         for text in (*cases, *clean):
             with self.subTest(text=text):
                 pack = {"items": [{"uid": "1", "original": text}]}
-                report = qc.check_pack(pack, {"1": text}, ignore_cjk_space=False)
+                report = qc.check_pack(pack, {"1": text}, ignore_cjk_space=False, no_zero_cjk_check=True)
                 self.assertEqual(report["gate"], "PASS")
                 self.assertEqual([w["code"] for w in report["warnings"]], [cases[text]] if text in cases else [])
 
@@ -1064,13 +1067,18 @@ class TestMtAutomation(unittest.TestCase):
             for marker in ("function extractJsonObject(", "discovered_terms", "validatePack(entry.pack, trans)",
                            "matched_voices", "本批命中角色声音卡", "JSON.stringify(entry.payload",
                            "function parseAuditResponse(", "function validateAuditPack(",
+                           "function decodeHtmlEntities(", "function countNewlines(", "W_NON_LATIN_RESIDUAL",
                            "W_ELLIPSIS_STYLE", "W_DASH_HALF", "W_ASCII_PUNCT_IN_ZH", "W_CJK_EXTRA_SPACE",
                            "optIgnoreCjkSpace", r"```([A-Za-z0-9_-]*)\s*([\s\S]*?)```"):
                 self.assertIn(marker, script)
             self.assertNotIn("const auditFields", script)
+            self.assertNotIn("PINYIN_SYLLABLES", script)
+            self.assertNotIn("W_IME_PINYIN_LEAK", script)
             self.assertEqual(script.count("("), script.count(")"))
             self.assertTrue(script.strip().endswith("})();"))
             return
+        self.assertNotIn("PINYIN_SYLLABLES", script)
+        self.assertNotIn("W_IME_PINYIN_LEAK", script)
 
         # 执行页面原脚本，借助最小 DOM 触发导入、修补、下载和切包事件。
         harness = r"""
@@ -1141,6 +1149,24 @@ global.URL = {createObjectURL() { return 'blob:test'; }, revokeObjectURL() {}};
   ui.optIgnoreCjkSpace.checked = true;
   ui.optIgnoreCjkSpace.onchange();
   assert.doesNotMatch(ui.qaIssues.innerHTML, /W_CJK_EXTRA_SPACE/);
+  // 校验轻量同步：HTML 实体解码、XML 转义标签防混用、CRLF/\r\r\n 归一化与 W_NON_LATIN_RESIDUAL
+  const syncPackFile = {name: 'pack_sync.json', text: () => JSON.stringify({
+    pack_id: 'pack_sync',
+    items: [
+      {uid: '1', original: 'He said &#8220;it&#8217;s 5 gold&#8221;.A\r\r\nB'},
+      {uid: '2', original: 'Page one&lt;page&gt;Page two&lt;br&gt;End'},
+      {uid: '3', original: 'Producer: Ivan'},
+    ]
+  })};
+  await ui.packInput.onchange({target:{files:[syncPackFile]}});
+  ui.optStrictNewline.checked = true;
+  check({'1': '他说“值5枚金币”。甲\n\n乙', '2': '第一页&lt;page&gt;第二页&lt;br&gt;终', '3': '制作人：Иван Петров'});
+  assert.equal(ui.downloadBtn.disabled, false);
+  assert.doesNotMatch(ui.qaIssues.innerHTML, /W_NUM_MISSING|W_NEWLINE_DIFF|E_MARK_MISMATCH/);
+  assert.match(ui.qaIssues.innerHTML, /W_NON_LATIN_RESIDUAL/);
+  check({'1': '他说“值5枚金币”。甲\n\n乙', '2': '第一页<page>第二页<br>终', '3': '制作人：伊万'});
+  assert.equal(ui.downloadBtn.disabled, true);
+  assert.match(ui.qaIssues.innerHTML, /E_MARK_MISMATCH/);
   // 校验独立二审模式：前置说明代码块剥离、宽容多余字段与白名单裁剪下载
   const auditFile = {name: 'pack_001.json', text: () => JSON.stringify({
     pack_id: 'pack_001', mode: 'audit', items: [{uid: '1', original: 'Hi', existing_translation: '嗨'}]
@@ -1260,6 +1286,1235 @@ global.URL = {createObjectURL() { return 'blob:test'; }, revokeObjectURL() {}};
         state = self.load(self.out / "run_manifest.json")["packs"]["pack_001"]
         usage = state.get("usage", state)
         self.assertEqual([usage[k] for k in ("prompt_tokens", "cached_tokens", "completion_tokens")], [23, 13, 7])
+
+
+class TestMtV16Quality(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def save(self, rel: str | Path, data: object) -> Path:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return path
+
+    @staticmethod
+    def load(path: Path):
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+
+    def run_cli(self, script: str, *args, expected: int | None = 0) -> subprocess.CompletedProcess:
+        res = subprocess.run(
+            [sys.executable, "-B", str(TOOL_DIR / script), *[str(a) for a in args]],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env={**os.environ, "PYTHONUTF8": "1"},
+            check=False,
+        )
+        if expected is not None:
+            self.assertEqual(res.returncode, expected, msg=f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+        return res
+
+    def test_style_lint_voices_negation_and_translationese(self) -> None:
+        voices_path = self.save("voices.json", [
+            {
+                "name": "Mira",
+                "zh": "米拉",
+                "aliases": ["Mira_Rogue"],
+                "voice": "直爽干脆",
+                "examples": [],
+                "speaker_match": [r"^dlg_mira_"],
+                "forbidden_terms": ["阁下", "在下"],
+                "disallow_nin": True,
+                "require_self_pronoun": "咱",
+            },
+            {
+                "name": "Steward",
+                "zh": "管家",
+                "aliases": ["Steward"],
+                "voice": "恭敬严谨",
+                "preferred_pronoun": "您",
+            },
+        ])
+        legacy_rules_path = self.save("legacy_rules.json", {
+            "exemptions": {
+                "near_repeat_words": ["石柱"],
+                "nin_cues": ["patron"],
+            },
+        })
+        rows = [
+            # 1: voice forbidden + disallow_nin + require_self_pronoun via explicit speaker
+            {"id": 1, "file": "dlg.json", "key": "line_1", "speaker": "Mira",
+             "original": "I told you to move.", "translation": "我告诉阁下，您快点走。"},
+            # 2: voice matched via speaker_match regex on key — clean!
+            {"id": 2, "file": "dlg.json", "key": "dlg_mira_clean",
+             "original": "I got your back.", "translation": "咱替你兜着。"},
+            # 3: voice matched via context [Steward] — polite 您 allowed
+            {"id": 3, "file": "dlg.json", "key": "line_3", "context": "[Steward]",
+             "original": "Your tea is ready.", "translation": "您的茶备好了。"},
+            # 4 & 4b: genuine negation mismatches (severity=low)
+            {"id": 4, "file": "story.json", "key": "s_neg_bad",
+             "original": "He never leaves the tower.", "translation": "他离开高塔。"},
+            {"id": 40, "file": "story.json", "key": "s_neg_bad_queen",
+             "original": "The realm cannot thrive under a ruler with such ambition.",
+             "translation": "有这样一位野心勃勃的统治者坐镇，王国必能兴盛。"},
+            # 5: negation properly translated — clean
+            {"id": 5, "file": "story.json", "key": "s_neg_ok",
+             "original": "Do not open that door.", "translation": "别打开那扇门。"},
+            # 6-10: idiomatic negation / tag question / rhetorical question / non-Latin exemptions
+            {"id": 6, "file": "story.json", "key": "s_idiom_1",
+             "original": "I cannot wait to see the harbor!", "translation": "我迫不及待想看看港口！"},
+            {"id": 7, "file": "story.json", "key": "s_idiom_2",
+             "original": "Don't say anything.", "translation": "保持沉默。"},
+            {"id": 70, "file": "story.json", "key": "s_idiom_3",
+             "original": "Me neither.", "translation": "我也一样。"},
+            {"id": 71, "file": "story.json", "key": "s_tag_q",
+             "original": "You carry the regalia, don't you?", "translation": "王权徽记在你身上，对吧？"},
+            {"id": 72, "file": "story.json", "key": "s_rhet_q1",
+             "original": "Didn't you hear the bell?", "translation": "你听见钟声了吧？"},
+            {"id": 73, "file": "story.json", "key": "s_rhet_q2",
+             "original": "Oh, can't ya see it?", "translation": "瞧见了吧？"},
+            {"id": 74, "file": "story.json", "key": "s_ru_skip",
+             "original": "Он never никогда не покидает башню.", "translation": "他离开高塔。"},
+            # 8a-8d: translationese hits (进行过移动 / 作出决定 / 作为一个 / 当夜晚来临的时候 / 4个的)
+            {"id": 8, "file": "story.json", "key": "s_trans_1",
+             "original": "The crew moved.", "translation": "船员进行过移动，并作出决定。"},
+            {"id": 81, "file": "story.json", "key": "s_trans_2",
+             "original": "As a knight, when night falls.", "translation": "作为一个骑士，当夜晚来临的时候他举起红色的铁皮的旧的破的盾。"},
+            # 82-84: translationese denoised (设法 / 想方设法 / 当年……的时候 / 当夜……的时候) — clean
+            {"id": 82, "file": "story.json", "key": "s_trans_ok1",
+             "original": "He tried to escape.", "translation": "他设法脱身，同伴也在想方设法接应。"},
+            {"id": 83, "file": "story.json", "key": "s_trans_ok2",
+             "original": "Back in the day.", "translation": "当年我们离开港城的时候，当夜起风的时候海面漆黑。"},
+            # 9 & 13: removed rules (L_BUTTON_LE / L_UNWANTED_NIN / L_NEAR_REPEAT) must NOT trigger
+            {"id": 9, "file": "events.json", "key": "events_ev1_choices_0_description",
+             "original": "Open the iron gate", "translation": "打开铁门了。"},
+            {"id": 13, "file": "story.json", "key": "s_nin_plain",
+             "original": "Watch where you step.", "translation": "看清楚您脚下的路。"},
+            {"id": 14, "file": "story.json", "key": "s_repeat_removed",
+             "original": "Ancient pillars.", "translation": "古老的石柱刻着古老的符文，散发着古老的气息。"},
+            # 15: tags stripped before prose check
+            {"id": 15, "file": "story.json", "key": "s_tag_ok",
+             "original": "<color=red>Do not</color> touch %item%.", "translation": "<color=red>切勿</color>触碰%item%。"},
+        ]
+        src = self.save("corpus.json", rows)
+        rep_path = self.root / "lint_report.json"
+        md_path = self.root / "lint_report.md"
+
+        # 默认 --fail-on none 返回 0，且兼容 --disable 旧规则码与 --rules 旧字段
+        self.run_cli(
+            "style_lint.py", "--strings", src, "--voices", voices_path,
+            "--rules", legacy_rules_path,
+            "--disable", "L_UNWANTED_NIN,L_NEAR_REPEAT,L_BUTTON_LE",
+            "--report", rep_path, "--render-md", md_path, expected=0,
+        )
+        rep = self.load(rep_path)
+        self.assertEqual(rep["summary"]["gate"], "PASS")
+        by_uid_code = {(f["uid"], f["code"]) for f in rep["findings"]}
+        all_codes = {f["code"] for f in rep["findings"]}
+
+        # 已移除规则不得产生任何告警
+        for removed_code in ("L_UNWANTED_NIN", "L_NEAR_REPEAT", "L_BUTTON_LE"):
+            self.assertNotIn(removed_code, all_codes)
+
+        self.assertIn(("1", "L_VOICE_FORBIDDEN"), by_uid_code)
+        self.assertIn(("1", "L_VOICE_HONORIFIC"), by_uid_code)
+        self.assertIn(("4", "L_NEGATION_MISMATCH"), by_uid_code)
+        self.assertIn(("40", "L_NEGATION_MISMATCH"), by_uid_code)
+        # L_NEGATION_MISMATCH 降级为 low
+        neg_findings = [f for f in rep["findings"] if f["code"] == "L_NEGATION_MISMATCH"]
+        self.assertTrue(all(f["severity"] == "low" for f in neg_findings))
+
+        self.assertIn(("8", "L_TRANSLATIONESE"), by_uid_code)
+        self.assertIn(("81", "L_TRANSLATIONESE"), by_uid_code)
+        trans8_detail = next(f["detail"] for f in rep["findings"] if f["uid"] == "8" and f["code"] == "L_TRANSLATIONESE")
+        self.assertIn("进行过移动", trans8_detail)
+        self.assertIn("作出决定", trans8_detail)
+        trans81_detail = next(f["detail"] for f in rep["findings"] if f["uid"] == "81" and f["code"] == "L_TRANSLATIONESE")
+        self.assertIn("作为一个", trans81_detail)
+        self.assertIn("当夜晚来临的时候", trans81_detail)
+
+        for clean_uid in ("2", "3", "5", "6", "7", "70", "71", "72", "73", "74", "82", "83", "9", "13", "14", "15"):
+            self.assertFalse(any(f["uid"] == clean_uid for f in rep["findings"]), msg=f"unexpected hit on uid {clean_uid}")
+
+        md = md_path.read_text(encoding="utf-8")
+        self.assertIn("# 风格与语料一致性 Lint 报告", md)
+        self.assertIn("L_VOICE_FORBIDDEN", md)
+        self.assertIn("L_NEGATION_MISMATCH", md)
+
+        # --fail-on high 返回 2（因 L_VOICE_FORBIDDEN 为 high）
+        self.run_cli(
+            "style_lint.py", "--strings", src, "--voices", voices_path,
+            "--fail-on", "high", "--report", rep_path, expected=2,
+        )
+        self.assertEqual(self.load(rep_path)["summary"]["gate"], "FAIL")
+
+        # 仅禁用 L_VOICE_FORBIDDEN 后，--fail-on high 返回 0（证明 L_NEGATION_MISMATCH 为 low 不触发 high 门禁）
+        self.run_cli(
+            "style_lint.py", "--strings", src, "--voices", voices_path,
+            "--disable", "L_VOICE_FORBIDDEN",
+            "--fail-on", "high", expected=0,
+        )
+
+    def test_style_lint_typos_variants_term_drift_and_packs_mode(self) -> None:
+        terms_path = self.save("terms.json", [
+            {"term": "Blue Valley", "translation": "青蓝谷", "aliases": ["Blue Valley"]},
+        ])
+        rules_path = self.save("custom_rules.json", {
+            "forbidden_patterns": [
+                {"pattern": "绝密禁词", "code": "L_CUSTOM_BAN", "severity": "high", "message": "禁止出现项目黑名单词"},
+            ],
+            "variant_pairs": [["讯息", "信息"]],
+        })
+        rows = [
+            # 已移除的近距重复规则不应告警
+            {"id": 101, "file": "ch1.json", "key": "k101", "original": "Ancient pillars.",
+             "translation": "古老的石柱刻着古老的符文，散发着古老的气息。"},
+            {"id": 102, "file": "ch1.json", "key": "k102", "original": "Sharp blade.",
+             "translation": "锋利的剑刃闪着锋利的光芒。"},
+            # 错别字 L_TYPO_VARIANT [high]
+            {"id": 104, "file": "ch1.json", "key": "k104", "original": "Eager to go.",
+             "translation": "他迫不急待地冲了出去，结果走头无路。"},
+            # 异体共存 L_VARIANT_DRIFT [medium]（账号 vs 帐号 + 自定义 讯息 vs 信息）
+            {"id": 105, "file": "ch1.json", "key": "k105", "original": "Account info.",
+             "translation": "请核对你的账号与讯息。"},
+            {"id": 106, "file": "ch2.json", "key": "k106", "original": "Account info.",
+             "translation": "请核对你的帐号与信息。"},
+            # 单一形态（仅出现「部署」，未出现「布署」）— 不触发 L_VARIANT_DRIFT
+            {"id": 107, "file": "ch1.json", "key": "k107", "original": "Deploy troops.",
+             "translation": "立即部署兵力。"},
+            # 跨文件未登记次级专名短标题冲突（Silver Citadel: 银色堡垒 vs 白银要塞）
+            {"id": 108, "file": "ch1.json", "key": "loc_title_1", "original": "Silver Citadel",
+             "translation": "银色堡垒"},
+            {"id": 109, "file": "ch2.json", "key": "loc_title_2", "original": "Silver Citadel",
+             "translation": "白银要塞"},
+            # 跨文件纯正文共识漂移（Ironwatch Keep: 铁望要塞 vs 铁守要塞）
+            {"id": 110, "file": "ch1.json", "key": "ev_1",
+             "original": "The riders left Ironwatch Keep at dusk.", "translation": "骑手们黄昏离开铁望要塞。"},
+            {"id": 111, "file": "ch1.json", "key": "ev_2",
+             "original": "Ironwatch Keep holds the eastern road.", "translation": "铁望要塞扼守东路。"},
+            {"id": 112, "file": "ch2.json", "key": "ev_3",
+             "original": "Send word to Ironwatch Keep immediately.", "translation": "立刻传信给铁守要塞。"},
+            {"id": 113, "file": "ch2.json", "key": "ev_4",
+             "original": "Winter supplies reached Ironwatch Keep.", "translation": "冬日补给送达铁守要塞。"},
+            # 非拉丁原文（俄语）中夹带拉丁词，但非拉丁字数占多数 — L_TERM_DRIFT 拉丁门控跳过
+            {"id": 1130, "file": "ch1.json", "key": "ru_1",
+             "original": "Привет из Москвы и отряда Alpha Team сегодня", "translation": "来自莫斯科阿尔法小队的问候"},
+            {"id": 1131, "file": "ch2.json", "key": "ru_2",
+             "original": "Новости из Москвы и отряда Alpha Team завтра", "translation": "明天来自莫斯科甲队的消息"},
+            # 官方术语 Blue Valley 跨文件出现 — 即使不同也不应由 L_TERM_DRIFT 重复报警
+            {"id": 114, "file": "ch1.json", "key": "bv_1", "original": "Blue Valley", "translation": "青蓝谷"},
+            {"id": 115, "file": "ch2.json", "key": "bv_2", "original": "Blue Valley", "translation": "蓝谷"},
+            # 跨文件一致的未登记专名 — 不触发 L_TERM_DRIFT
+            {"id": 116, "file": "ch1.json", "key": "ok_1", "original": "Amber Harbor", "translation": "琥珀港"},
+            {"id": 117, "file": "ch2.json", "key": "ok_2", "original": "Amber Harbor", "translation": "琥珀港"},
+            # 自定义禁用规则命中
+            {"id": 118, "file": "ch2.json", "key": "cust_1", "original": "Secret.", "translation": "这是绝密禁词。"},
+        ]
+        src = self.save("corpus2.json", rows)
+        rep_path = self.root / "rep2.json"
+        self.run_cli(
+            "style_lint.py", "--strings", src, "--terms", terms_path, "--rules", rules_path,
+            "--report", rep_path, expected=0,
+        )
+        rep = self.load(rep_path)
+        findings = rep["findings"]
+        by_uid_code = {(f["uid"], f["code"]) for f in findings}
+
+        self.assertNotIn(("101", "L_NEAR_REPEAT"), by_uid_code)
+        self.assertNotIn(("102", "L_NEAR_REPEAT"), by_uid_code)
+        self.assertIn(("104", "L_TYPO_VARIANT"), by_uid_code)
+        self.assertIn(("118", "L_CUSTOM_BAN"), by_uid_code)
+
+        variant_pairs = {tuple(f["evidence"]["pair"]) for f in findings if f["code"] == "L_VARIANT_DRIFT"}
+        self.assertIn(("账号", "帐号"), variant_pairs)
+        self.assertIn(("讯息", "信息"), variant_pairs)
+        self.assertNotIn(("部署", "布署"), variant_pairs)
+
+        drift_entities = {f["evidence"]["entity"] for f in findings if f["code"] == "L_TERM_DRIFT"}
+        self.assertIn("Silver Citadel", drift_entities)
+        self.assertIn("Ironwatch Keep", drift_entities)
+        self.assertNotIn("Alpha Team", drift_entities)
+        self.assertNotIn("Blue Valley", drift_entities)
+        self.assertNotIn("Amber Harbor", drift_entities)
+
+        # 验证 Mode A（--packs-dir + --trans-dir）与 Mode B（dict map + --source-strings）
+        packs_dir = self.root / "packs"
+        trans_dir = self.root / "trans"
+        self.save("packs/pack_001.json", {
+            "pack_id": "pack_001",
+            "items": [{"uid": "1", "key": "k1", "file": "a.json", "original": "He never yields."}],
+        })
+        self.save("trans/pack_001_out.json", {"translations": {"1": "他屈服了。"}, "discovered_terms": []})
+        rep_a = self.root / "rep_a.json"
+        self.run_cli("style_lint.py", "--packs-dir", packs_dir, "--trans-dir", trans_dir, "--report", rep_a)
+        self.assertEqual([f["code"] for f in self.load(rep_a)["findings"]], ["L_NEGATION_MISMATCH"])
+
+        dict_map = self.save("flat_map.json", {"1": "他屈服了。"})
+        src_meta = self.save("src_meta.json", [{"id": 1, "key": "k1", "file": "a.json", "original": "He never yields."}])
+        rep_b = self.root / "rep_b.json"
+        self.run_cli("style_lint.py", "--strings", dict_map, "--source-strings", src_meta, "--report", rep_b)
+        self.assertEqual([f["code"] for f in self.load(rep_b)["findings"]], ["L_NEGATION_MISMATCH"])
+
+    def test_style_lint_production_corpus_precision_regressions(self) -> None:
+        terms_path = self.save("reg_terms.json", [
+            {"term": "Kaldor", "translation": "卡尔多", "aliases": ["Kaldor"]},
+        ])
+        rows = [
+            # 1. 「对象是」与「像是」共存不应触发 L_VARIANT_DRIFT
+            {"id": 1, "file": "ink.json", "key": "ink_1", "original": "Her target is her childhood friend.",
+             "translation": "对象是她的青梅竹马。"},
+            {"id": 2, "file": "ink.json", "key": "ink_2", "original": "It looks like rain.",
+             "translation": "看起来像是要下雨。"},
+            # 2. 中文地道否定/上限/反问译法不应误报 L_NEGATION_MISMATCH
+            {"id": 7, "file": "ui.json", "key": "ui_cap", "original": "Can't take more than 3 damage.",
+             "translation": "最多承受3点伤害。"},
+            {"id": 8, "file": "ink.json", "key": "ink_avoid", "original": "Don't try to avoid the question.",
+             "translation": "少给我岔开话题。"},
+            {"id": 9, "file": "ink.json", "key": "ink_end", "original": "If he finds out, we won't see the end of it.",
+             "translation": "要是让他知道了，那还了得？"},
+            # 3. 增补的中文词汇级否定与惯用语不误报 L_NEGATION_MISMATCH
+            {"id": 10, "file": "ink.json", "key": "ink_silent", "original": "Do nothing and wait.",
+             "translation": "袖手旁观，静候时机。"},
+            {"id": 11, "file": "ink.json", "key": "ink_remember", "original": "Do not forget the oath.",
+             "translation": "切记誓言。"},
+            # 4. 反意疑问句 weren't you? 绝不误报（严禁向 EN_NEG_RE 加 weren't / 裸 not）
+            {"id": 12, "file": "dlg.json", "key": "k_tag_q",
+             "original": "You were there when the north gate fell, weren’t you?",
+             "translation": "北门陷落的时候，你也在场，对吧？"},
+            # 5. no one 正确带中文否定时不误报
+            {"id": 13, "file": "dlg.json", "key": "k_no_one_ok",
+             "original": "...and no one will leave.",
+             "translation": "……谁也别想逃离。"},
+        ]
+        rep = sl.lint_corpus(
+            [
+                {
+                    "uid": str(r["id"]),
+                    "key": r["key"],
+                    "file": r["file"],
+                    "original": r["original"],
+                    "translation": r["translation"],
+                    "context": "",
+                    "speaker": "",
+                    "pack_id": "",
+                }
+                for r in rows
+            ],
+            term_paths=[str(terms_path)],
+        )
+        self.assertEqual(rep["findings"], [])
+        self.assertIs(sl.NEAR_REPEAT_STOPWORDS, sl.CJK_SPAN_STOPWORDS)
+
+        # 6. EN_NEG_RE 精准补漏 no one / none：译文漏否定时命中 L_NEGATION_MISMATCH [low]
+        rep_no_one = sl.lint_corpus([
+            {
+                "uid": "no_one_bad",
+                "key": "k_no_one",
+                "file": "dlg.json",
+                "original": "...and no one will leave.",
+                "translation": "……大家都会离开。",
+                "context": "",
+                "speaker": "",
+                "pack_id": "",
+            },
+            {
+                "uid": "none_bad",
+                "key": "k_none",
+                "file": "dlg.json",
+                "original": "None of the guards survived the ambush.",
+                "translation": "所有卫兵都活了下来。",
+                "context": "",
+                "speaker": "",
+                "pack_id": "",
+            },
+        ])
+        self.assertEqual(
+            {(f["uid"], f["code"], f["severity"]) for f in rep_no_one["findings"]},
+            {
+                ("no_one_bad", "L_NEGATION_MISMATCH", "low"),
+                ("none_bad", "L_NEGATION_MISMATCH", "low"),
+            },
+        )
+
+    def test_qa_html_entities_xml_tags_ime_non_latin_and_crlf_newlines(self) -> None:
+        # 1. HTML 实体解转义 + XML 转义标签保护（&lt;page&gt; / &lt;br&gt;）
+        entity_pack = {
+            "pack_id": "pack_001",
+            "matched_terms": [],
+            "items": [
+                {"uid": "1", "key": "k1", "file": "a.xml",
+                 "original": "He said &#8220;it&#8217;s 5 gold&#8221;."},
+                {"uid": "2", "key": "k2", "file": "a.xml",
+                 "original": "Page one.&lt;page&gt;Page two."},
+                {"uid": "3", "key": "k3", "file": "a.xml",
+                 "original": "Page one.&lt;page&gt;Page two."},
+                {"uid": "4", "key": "k4", "file": "a.xml",
+                 "original": "Line A&lt;br&gt;Line B&lt;br /&gt;Line C"},
+                {"uid": "5", "key": "k5", "file": "a.xml",
+                 "original": "Line A&lt;br&gt;Line B"},
+            ],
+        }
+        rep_bad = qc.check_pack(
+            entity_pack,
+            {
+                "1": "他说“值5枚金币”。",           # 合法：&#8217;/&#8220; 不得报 W_NUM_MISSING
+                "2": "第一页。第二页。",              # 漏删 &lt;page&gt; -> E_MARK_MISMATCH
+                "3": "第一页。<page>第二页。",        # 误改写成裸 <page> -> E_MARK_MISMATCH
+                "4": "甲行&lt;br&gt;乙行丙行",        # 少 1 个 &lt;br&gt; -> W_BR_DIFF（strict 下 FAIL）
+                "5": "甲行<br>乙行",                  # 误把 &lt;br&gt; 反转义为裸 <br> -> E_MARK_MISMATCH
+            },
+            strict_newline=True,
+        )
+        self.assertEqual(rep_bad["gate"], "FAIL")
+        err_pairs = {(e["uid"], e["code"]) for e in rep_bad["errors"]}
+        warn_pairs = {(w["uid"], w["code"]) for w in rep_bad["warnings"]}
+        self.assertNotIn(("1", "W_NUM_MISSING"), warn_pairs)
+        self.assertIn(("2", "E_MARK_MISMATCH"), err_pairs)
+        self.assertIn(("3", "E_MARK_MISMATCH"), err_pairs)
+        self.assertIn(("4", "W_BR_DIFF"), err_pairs)
+        self.assertIn(("5", "E_MARK_MISMATCH"), err_pairs)
+
+        rep_ok = qc.check_pack(
+            entity_pack,
+            {
+                "1": "他说“值5枚金币”。",
+                "2": "第一页。&lt;page&gt;第二页。",
+                "3": "第一页。&lt;page&gt;第二页。",
+                "4": "甲行&lt;br&gt;乙行&lt;br /&gt;丙行",
+                "5": "甲行&lt;br /&gt;乙行",
+            },
+            strict_newline=True,
+        )
+        self.assertEqual(rep_ok["gate"], "PASS")
+        self.assertEqual(rep_ok["error_count"], 0)
+        self.assertEqual(rep_ok["warning_count"], 0)
+
+        # 2. W_IME_PINYIN_LEAK（R4 标准汉语拼音音节表）：抓真实 2–8 位拼音漏键，放行单字母/OOV 游戏缩写/罗马数字/碰撞白名单与原文回显
+        ime_pack = {
+            "pack_id": "pack_002",
+            "matched_terms": [],
+            "items": [
+                {"uid": "1", "key": "i1", "file": "ui.json", "original": "A round ends right here."},
+                {"uid": "2", "key": "i2", "file": "ui.json", "original": "You can pass directly through."},
+                {"uid": "3", "key": "i3", "file": "ui.json", "original": "He almost fell down."},
+                {"uid": "4", "key": "i4", "file": "ui.json", "original": "Approach and interact."},
+                {"uid": "5", "key": "i5", "file": "ui.json", "original": "The nth attempt along axis."},
+                {"uid": "6", "key": "i6", "file": "ui.json", "original": "Begin the Fourth Tier Trial."},
+                {"uid": "7", "key": "i7", "file": "ui.json", "original": "Heal fully before fighting the guardian."},
+                {"uid": "8", "key": "i8", "file": "ui.json", "original": "Awarded most valuable player of the match."},
+                {"uid": "9", "key": "i9", "file": "ui.json", "original": "Enemy artificial intelligence and max level."},
+                {"uid": "10", "key": "i10", "file": "ui.json", "original": "Failed to call de protocol."},
+            ],
+        }
+        rep_ime = qc.check_pack(
+            ime_pack,
+            {
+                "1": "一轮游戏就ci结束了。",
+                "2": "这里keyi直接过去。",
+                "3": "他ch点就摔下去了。",
+                "4": "靠近后按e交互。",
+                "5": "第n次沿x轴移动。",
+                "6": "开启第iv阶试炼。",
+                "7": "记得先回hp再打boss战。",
+                "8": "荣获本局mvp称号，别当troll玩家。",
+                "9": "敌方ai实在太笨，满lv解锁aoe和bo赛制。",
+                "10": "调用de协议失败。",
+            },
+        )
+        ime_warns = {w["uid"]: w["detail"] for w in rep_ime["warnings"] if w["code"] == "W_IME_PINYIN_LEAK"}
+        self.assertEqual(set(ime_warns.keys()), {"1", "2", "3"})
+        self.assertIn("ci", ime_warns["1"])
+        self.assertIn("keyi", ime_warns["2"])
+        self.assertIn("ch", ime_warns["3"])
+
+        # 3. W_NON_LATIN_RESIDUAL：西里尔无条件抓，假名/谚文仅当原文含同语种时抓
+        non_latin_pack = {
+            "pack_id": "pack_003",
+            "matched_terms": [],
+            "items": [
+                {"uid": "1", "key": "n1", "file": "credits.json", "original": "Producer: Ivan Petrov"},
+                {"uid": "2", "key": "n2", "file": "jp.json", "original": "こんにちは、勇者よ"},
+                {"uid": "3", "key": "n3", "file": "kr.json", "original": "안녕하세요 용사님"},
+                {"uid": "4", "key": "n4", "file": "en.json", "original": "So cute!"},
+                {"uid": "5", "key": "n5", "file": "en.json", "original": "Ouch!"},
+            ],
+        }
+        rep_nl = qc.check_pack(
+            non_latin_pack,
+            {
+                "1": "制作人：Иван Петров",
+                "2": "你好，こんにちは勇者",
+                "3": "你好 안녕하세요 勇者",
+                "4": "卖萌の日常！",
+                "5": "呜っっ好痛！",
+            },
+        )
+        nl_warns = {w["uid"]: w["detail"] for w in rep_nl["warnings"] if w["code"] == "W_NON_LATIN_RESIDUAL"}
+        self.assertEqual(set(nl_warns.keys()), {"1", "2", "3"})
+        self.assertIn("西里尔", nl_warns["1"])
+        self.assertIn("日文假名", nl_warns["2"])
+        self.assertIn("韩文", nl_warns["3"])
+
+        # 4. W_NEWLINE_DIFF：\r\r\n 与 \n\n 在 --strict-newline 下视为等价，真少换行仍 FAIL
+        crlf_pack = {
+            "pack_id": "pack_004",
+            "matched_terms": [],
+            "items": [
+                {"uid": "1", "key": "nl1", "file": "doc.json", "original": "A\r\r\nB\nC\r\n"},
+            ],
+        }
+        rep_nl_ok = qc.check_pack(crlf_pack, {"1": "A\n\nB\nC\n"}, strict_newline=True)
+        self.assertEqual(rep_nl_ok["gate"], "PASS")
+        self.assertEqual(rep_nl_ok["error_count"], 0)
+        self.assertEqual(rep_nl_ok["warning_count"], 0)
+
+        rep_nl_fail = qc.check_pack(crlf_pack, {"1": "A\nB\nC\n"}, strict_newline=True)
+        self.assertEqual(rep_nl_fail["gate"], "FAIL")
+        self.assertEqual({(e["uid"], e["code"]) for e in rep_nl_fail["errors"]}, {("1", "W_NEWLINE_DIFF")})
+
+    def test_qa_pack_paths_paired_num_word_dropped_and_cross_script_packs(self) -> None:
+        # 1. qa_check.py 译文主分支统一走 index.json + pack_paths()，按清单顺序且忽略目录内残留旧包
+        packs_dir = self.root / "packs_ordered"
+        trans_dir = self.root / "trans_ordered"
+        self.save("packs_ordered/index.json", {"packs": [{"pack_id": "pack_2"}, {"pack_id": "pack_10"}]})
+        self.save("packs_ordered/pack_2.json", {
+            "pack_id": "pack_2",
+            "matched_terms": [],
+            "items": [{
+                "uid": "1001",
+                "key": "tut_slots",
+                "file": "tut.json",
+                "original": "In Story Mode, you start with two special slots available.",
+                "existing_translation": "在故事模式下，每场开始你有两个特殊槽位可用。",
+            }],
+        })
+        self.save("packs_ordered/pack_10.json", {
+            "pack_id": "pack_10",
+            "matched_terms": [],
+            "items": [
+                {
+                    "uid": "2",
+                    "key": "one_exempt",
+                    "file": "tut.json",
+                    "original": "Take one more step forward.",
+                    "existing_translation": "再向前迈出一步。",
+                },
+                {
+                    "uid": "3",
+                    "key": "idiom_exempt",
+                    "file": "tut.json",
+                    "original": "That merchant is two-faced.",
+                    "existing_translation": "那商人两面三刀。",
+                },
+                {
+                    "uid": "5",
+                    "key": "hyphen_compound_exempt",
+                    "file": "tut.json",
+                    "original": "Equip a two-handed sword.",
+                    "existing_translation": "装备双手剑。",
+                },
+                {
+                    "uid": "4",
+                    "key": "ten_100_safe",
+                    "file": "tut.json",
+                    "original": "Wait ten seconds.",
+                    "existing_translation": "等100毫秒再行动。",
+                },
+            ],
+        })
+        # 故意放一个未登记在 index.json 中的残留旧包，若误扫会因缺译文报错
+        self.save("packs_ordered/pack_999.json", {
+            "pack_id": "pack_999",
+            "matched_terms": [],
+            "items": [{"uid": "999", "key": "stale", "file": "old.json", "original": "Stale."}],
+        })
+        self.save("trans_ordered/pack_2_out.json", {
+            "1001": "在故事模式下，你开局便带有一个可用的特殊槽位。",
+        })
+        self.save("trans_ordered/pack_10_out.json", {
+            "2": "再向前迈进些许。",
+            "3": "那商人虚伪透顶。",
+            "5": "装备大剑。",
+            "4": "稍候片刻再行动。",
+        })
+
+        # 单稿模式（无 --compare-baseline）：绝不触发 W_NUM_WORD_DROPPED，且忽略 pack_999
+        rep_single = self.root / "qa_single.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", trans_dir,
+            "--report", rep_single, expected=0,
+        )
+        single_data = self.load(rep_single)
+        self.assertEqual([p["pack_id"] for p in single_data["packs"]], ["pack_2", "pack_10"])
+        self.assertEqual(single_data["overall_gate"], "PASS")
+        self.assertEqual(single_data["total_warnings"], 0)
+
+        # 配对差分模式（--compare-baseline + --render-diff）：精准对 1001 发 WARN，排除 one/习语/100，门禁仍 PASS
+        rep_cmp = self.root / "qa_cmp.json"
+        diff_md = self.root / "qa_cmp_diff.md"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", trans_dir,
+            "--compare-baseline", "--render-diff", diff_md,
+            "--report", rep_cmp, expected=0,
+        )
+        cmp_data = self.load(rep_cmp)
+        self.assertEqual(cmp_data["overall_gate"], "PASS")
+        paired_warns = cmp_data["baseline_comparison"]["paired_warnings"]
+        self.assertEqual(len(paired_warns), 1)
+        self.assertEqual((paired_warns[0]["uid"], paired_warns[0]["code"]), ("1001", "W_NUM_WORD_DROPPED"))
+        self.assertEqual(cmp_data["baseline_comparison"]["reviewed"]["warning_codes"].get("W_NUM_WORD_DROPPED"), 1)
+        self.assertIn("W_NUM_WORD_DROPPED", diff_md.read_text(encoding="utf-8"))
+
+        # 2. build_web_packs.py + qa_check.py 跨语种（西里尔 / 拉丁扩展）词数、Token、词边界与 XML 转义标签扫描
+        self.assertEqual(bwp.word_count("Привет, мир! Это тест."), 4)
+        self.assertEqual(bwp.word_count("Café résumé naïve"), 3)
+        ru_sample = "Привет, мир! Это тестовая строка на русском языке."
+        self.assertGreater(bwp.estimate_tokens(ru_sample), 20)
+        self.assertEqual(
+            bwp.scan_marks("A&lt;page&gt;B&lt;hpage&gt;C"),
+            {"&lt;page&gt;": 1, "&lt;hpage&gt;": 1},
+        )
+
+        ru_terms_path = self.save("ru_terms.json", [
+            {"term": "Корвус", "translation": "渡鸦", "caseSensitive": False},
+            {"term": "Café", "translation": "咖啡馆", "caseSensitive": False},
+        ])
+        compiled_ru = bwp.compile_terms([str(ru_terms_path)])
+        matched_hit = bwp.match_terms_for_chunk(
+            [{"file": "story.json", "original": "Я встретил Корвус в Café."}],
+            compiled_ru,
+        )
+        self.assertEqual({t["term"] for t in matched_hit}, {"Корвус", "Café"})
+        # 词边界校验：不得在更长西里尔词/拉丁扩展词内部误命中
+        matched_sub = bwp.match_terms_for_chunk(
+            [{"file": "story.json", "original": "Корвушка и Cafés"}],
+            compiled_ru,
+        )
+        self.assertEqual(matched_sub, [])
+        ru_term_entry = next(t for t in matched_hit if t["term"] == "Корвус")
+        self.assertEqual(qc.count_source_term_hits("Встретил Корвус.", ru_term_entry), (1, 0))
+        self.assertEqual(qc.count_source_term_hits("Встретил Корвушка.", ru_term_entry), (0, 0))
+
+    def test_render_script_roundtrip_flat_json_and_safety_guards(self) -> None:
+        strings_data = {
+            "page": 1,
+            "total": 3,
+            "results": [
+                {"id": 101, "key": "ev_A1_title", "file": "ch1.json", "stage": 1,
+                 "original": "Dawn at the Gate", "translation": "城门黎明", "extra_meta": "keep-me"},
+                {"id": 102, "key": "ev_A1_body", "file": "ch1.json", "stage": 1,
+                 "original": "Line one.\n\nLine two.", "translation": "第一段。\n\n第二段。"},
+                {"id": 103, "key": "ev_B2_line", "file": "ch2.json", "stage": 1,
+                 "original": "Stay quiet.\nDon't move.", "translation": "保持安静。\n别动。"},
+            ],
+        }
+        src_path = self.save("strings_src.json", strings_data)
+        script_path = self.root / "playscript.md"
+        manifest_path = self.root / "playscript.manifest.json"
+
+        # 1. 纯中文导出（默认 clean v2，不含英文原文与 HTML/AST 噪音）
+        self.run_cli("render_script.py", "export", "--strings", src_path, "--out", script_path)
+        self.assertTrue(script_path.is_file())
+        self.assertTrue(manifest_path.is_file())
+        md_raw = script_path.read_text(encoding="utf-8")
+        self.assertNotIn("> EN:", md_raw)
+        self.assertNotIn("Dawn at the Gate", md_raw)
+        self.assertNotIn("<!-- uid:", md_raw)
+        self.assertIn("[001] 城门黎明", md_raw)
+        self.assertIn("第一段。\n\n第二段。", md_raw)
+
+        # 2. 无改动回写：0 修订且输出文件字节级一致
+        out_unchanged = self.root / "unchanged.json"
+        self.run_cli(
+            "render_script.py", "apply",
+            "--script", script_path, "--manifest", manifest_path,
+            "--target", src_path, "--out", out_unchanged,
+        )
+        self.assertEqual(out_unchanged.read_bytes(), src_path.read_bytes())
+        self.assertEqual(self.load(out_unchanged.parent / "revisions_applied.json"), [])
+
+        # 3. 单行 + 多行修订（含双换行段落）回写，并保留全部外层与条目元数据
+        edited_md = md_raw.replace("城门黎明", "破晓城门").replace("第一段。\n\n第二段。", "首段润色。\n\n次段润色。")
+        edited_path = self.root / "edited.md"
+        edited_path.write_text(edited_md, encoding="utf-8")
+
+        # --dry-run 不修改原文件也不创建 --out
+        dry_rev = self.root / "dry_revs.json"
+        dry_out = self.root / "should_not_exist.json"
+        self.run_cli(
+            "render_script.py", "apply",
+            "--script", edited_path, "--manifest", manifest_path,
+            "--target", src_path, "--out", dry_out, "--dry-run", "--revisions-out", dry_rev,
+        )
+        self.assertFalse(dry_out.exists())
+        self.assertEqual(len(self.load(dry_rev)), 2)
+
+        # 正式回写到新路径
+        applied_path = self.root / "applied" / "strings_out.json"
+        self.run_cli(
+            "render_script.py", "apply",
+            "--script", edited_path, "--manifest", manifest_path,
+            "--target", src_path, "--out", applied_path,
+        )
+        applied_obj = self.load(applied_path)
+        self.assertEqual((applied_obj["page"], applied_obj["total"]), (1, 3))
+        by_id = {r["id"]: r for r in applied_obj["results"]}
+        self.assertEqual(by_id[101]["translation"], "破晓城门")
+        self.assertEqual(by_id[101]["extra_meta"], "keep-me")
+        self.assertEqual(by_id[102]["translation"], "首段润色。\n\n次段润色。")
+        self.assertEqual(by_id[103]["translation"], "保持安静。\n别动。")
+        revs = self.load(applied_path.parent / "revisions_applied.json")
+        self.assertEqual({r["uid"]: (r["old"], r["new"]) for r in revs}, {
+            "101": ("城门黎明", "破晓城门"),
+            "102": ("第一段。\n\n第二段。", "首段润色。\n\n次段润色。"),
+        })
+
+        # 4. 旧值断言 fail-closed：目标已漂移时必须拒绝回写
+        drifted_target = self.save("drifted.json", {
+            "results": [
+                {"id": 101, "key": "ev_A1_title", "file": "ch1.json", "original": "Dawn at the Gate", "translation": "别人已改过"},
+                {"id": 102, "key": "ev_A1_body", "file": "ch1.json", "original": "Line one.\n\nLine two.", "translation": "第一段。\n\n第二段。"},
+                {"id": 103, "key": "ev_B2_line", "file": "ch2.json", "original": "Stay quiet.\nDon't move.", "translation": "保持安静。\n别动。"},
+            ],
+        })
+        blocked_out = self.root / "blocked.json"
+        res_fail = self.run_cli(
+            "render_script.py", "apply",
+            "--script", edited_path, "--manifest", manifest_path,
+            "--target", drifted_target, "--out", blocked_out, expected=2,
+        )
+        self.assertIn("101", res_fail.stderr)
+        self.assertFalse(blocked_out.exists())
+
+        # --force 显式覆盖并记录 forced=True
+        forced_out = self.root / "forced" / "out.json"
+        res_force = self.run_cli(
+            "render_script.py", "apply",
+            "--script", edited_path, "--manifest", manifest_path,
+            "--target", drifted_target, "--out", forced_out, "--force", expected=0,
+        )
+        self.assertIn("FORCE OVERRIDE", res_force.stderr)
+        self.assertEqual(self.load(forced_out)["results"][0]["translation"], "破晓城门")
+        forced_revs = {r["uid"]: r for r in self.load(forced_out.parent / "revisions_applied.json")}
+        self.assertTrue(forced_revs["101"]["forced"])
+        self.assertEqual(forced_revs["101"]["old"], "别人已改过")
+        self.assertEqual(forced_revs["101"]["manifest_expected"], "城门黎明")
+
+        # 5. 未知编号与重复编号必须 fail-closed
+        unknown_md = self.root / "unknown.md"
+        unknown_md.write_text(md_raw + "\n[999] 幽灵条目\n", encoding="utf-8")
+        self.run_cli(
+            "render_script.py", "apply",
+            "--script", unknown_md, "--manifest", manifest_path,
+            "--target", src_path, "--out", self.root / "u_out.json", expected=2,
+        )
+        dup_md = self.root / "dup.md"
+        dup_md.write_text(md_raw + "\n[001] 重复\n", encoding="utf-8")
+        self.run_cli(
+            "render_script.py", "apply",
+            "--script", dup_md, "--manifest", manifest_path,
+            "--target", src_path, "--out", self.root / "d_out.json", expected=1,
+        )
+
+    def test_render_script_pack_dir_include_source_and_chapters(self) -> None:
+        packs_dir = self.root / "packs"
+        trans_dir = self.root / "trans"
+        self.save("packs/pack_001.json", {
+            "pack_id": "pack_001",
+            "items": [
+                {"uid": "1", "key": "k1", "file": "a.json", "original": "First\nSecond"},
+                {"uid": "2", "key": "k2", "file": "a.json", "original": "Stay."},
+            ],
+        })
+        self.save("packs/pack_002.json", {
+            "pack_id": "pack_002",
+            "items": [{"uid": "3", "key": "k3", "file": "b.json", "original": "Untouched."}],
+        })
+        p1_out = self.save("trans/pack_001_out.json", {
+            "translations": {"1": "一行\n二行", "2": "留下。"},
+            "discovered_terms": [{"en": "Vega", "zh": "织女星", "type": "proper_noun", "note": "keep"}],
+        })
+        p2_out = self.save("trans/pack_002_out.json", {"3": "原样保留。"})
+        p2_bytes = p2_out.read_bytes()
+
+        chapters_dir = self.root / "chapters"
+        manifest_path = self.root / "chapters.manifest.json"
+        self.run_cli(
+            "render_script.py", "export",
+            "--packs-dir", packs_dir, "--trans-dir", trans_dir,
+            "--include-source", "--max-items-per-file", "2", "--out", chapters_dir,
+        )
+        self.assertTrue((chapters_dir / "chapter_001.md").is_file())
+        self.assertTrue((chapters_dir / "chapter_002.md").is_file())
+        chap1 = (chapters_dir / "chapter_001.md").read_text(encoding="utf-8")
+        chap2 = (chapters_dir / "chapter_002.md").read_text(encoding="utf-8")
+        self.assertIn("[001]", chap1)
+        self.assertIn("[003]", chap2)
+        self.assertIn("> EN: First", chap1)
+        self.assertIn("> EN: Second", chap1)
+
+        # 仅改 uid=1（且故意修改 > EN: 行以验证 apply 忽略 > EN: 行）
+        chap1_edited = chap1.replace("> EN: First", "> EN: MODIFIED_IGNORED").replace("一行\n二行", "首行\n次行")
+        (chapters_dir / "chapter_001.md").write_text(chap1_edited, encoding="utf-8")
+
+        applied_dir = self.root / "trans_applied"
+        self.run_cli(
+            "render_script.py", "apply",
+            "--script", chapters_dir, "--manifest", manifest_path,
+            "--target", trans_dir, "--out", applied_dir,
+        )
+        # 未修改的 pack_002_out.json 必须字节级一致
+        self.assertEqual((applied_dir / "pack_002_out.json").read_bytes(), p2_bytes)
+        # 修改的 pack_001_out.json 必须完整保留 discovered_terms 与未改条 uid=2
+        p1_new = self.load(applied_dir / "pack_001_out.json")
+        self.assertEqual(p1_new["translations"], {"1": "首行\n次行", "2": "留下。"})
+        self.assertEqual(p1_new["discovered_terms"][0]["en"], "Vega")
+        # 原 target 目录未被污染
+        self.assertEqual(self.load(p1_out)["translations"]["1"], "一行\n二行")
+        revs = self.load(applied_dir / "revisions_applied.json")
+        self.assertEqual(len(revs), 1)
+        self.assertEqual((revs[0]["uid"], revs[0]["old"], revs[0]["new"]), ("1", "一行\n二行", "首行\n次行"))
+
+    def test_build_web_packs_reference_card_ordering_seal_audit_and_api_system(self) -> None:
+        news = self.save("announcements.json", {"results": [{"title": "ANNO-TITLE", "content": "ANNO-BODY"}]})
+        guide = self.root / "style_guide.md"
+        guide.write_text("# 项目风格指南\nGUIDE-RULE-101\n", encoding="utf-8")
+        ref_card = self.root / "custom_reference_card.md"
+        ref_card.write_text("# 自定义参考\nCUSTOM-REF-MARKER\n", encoding="utf-8")
+        src = self.save("strings.json", [
+            {"id": 101, "key": "k1", "file": "demo.json", "stage": 1, "original": "Hold the line.", "translation": "守住防线。"},
+        ])
+
+        packs_dir = self.root / "packs_ref"
+        self.run_cli(
+            "build_web_packs.py",
+            "--strings", src,
+            "--announcements", news,
+            "--style-guide", guide,
+            "--polish-baseline",
+            "--reference-card", ref_card,
+            "--mode", "review",
+            "--out-dir", packs_dir,
+        )
+        pack = self.load(packs_dir / "pack_001.json")
+        index = self.load(packs_dir / "index.json")
+        full = pack["prompt_full"]
+        body = pack["prompt_gem_body"]
+
+        # 1. 严格先后顺序：announcements -> style_guide -> polish_baseline -> reference_card -> gem_body
+        self.assertTrue(full.endswith(body))
+        self.assertLess(full.index("ANNO-BODY"), full.index("GUIDE-RULE-101"))
+        self.assertLess(full.index("GUIDE-RULE-101"), full.index("GB/T 15834"))
+        self.assertLess(full.index("GB/T 15834"), full.index("CUSTOM-REF-MARKER"))
+        self.assertLess(full.index("CUSTOM-REF-MARKER"), full.index(body))
+        self.assertIn("优先级严格低于官方公告与项目已锁定的《风格指南》", full)
+        self.assertNotIn("CUSTOM-REF-MARKER", body)
+
+        # 2. 独立封签 reference_card_sha256，不污染 style_guide_sha256
+        expected_guide_sha = hashlib.sha256(guide.read_bytes()).hexdigest()
+        expected_ref_sha = hashlib.sha256(ref_card.read_bytes()).hexdigest()
+        for container in (pack["meta"], index):
+            self.assertEqual(container["style_guide_sha256"], expected_guide_sha)
+            self.assertEqual(container["reference_card_file"], "custom_reference_card.md")
+            self.assertEqual(container["reference_card_sha256"], expected_ref_sha)
+
+        # 3. qa_check.py --audit-guide 照常通过
+        trans_dir = self.root / "trans_ref"
+        self.save("trans_ref/pack_001_out.json", {"101": "守住防线。"})
+        qa_rep = self.root / "qa_ref.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", trans_dir,
+            "--audit-guide", guide, "--report", qa_rep, expected=0,
+        )
+        qa_data = self.load(qa_rep)
+        self.assertEqual(qa_data["overall_gate"], "PASS")
+        self.assertTrue(qa_data["guide_audit"]["ok"])
+
+        # 4. run_mt_api.py 将 reference_card 稳妥置于 system prompt（OpenAI 与 Gemini 均验证）
+        system, user, _ = api.build_messages(pack, {})
+        self.assertIn("CUSTOM-REF-MARKER", system)
+        self.assertNotIn("CUSTOM-REF-MARKER", user)
+        for provider in ("openai", "gemini"):
+            args = api.parse_args(["--packs-dir", str(packs_dir), "--out-dir", str(self.root / "api_out"), "--provider", provider])
+            req = api.build_request(args, system, user, "")
+            payload = json.loads(req.data.decode("utf-8"))
+            if provider == "openai":
+                self.assertIn("CUSTOM-REF-MARKER", payload["messages"][0]["content"])
+                self.assertNotIn("CUSTOM-REF-MARKER", payload["messages"][1]["content"])
+            else:
+                self.assertIn("CUSTOM-REF-MARKER", payload["systemInstruction"]["parts"][0]["text"])
+                self.assertNotIn("CUSTOM-REF-MARKER", payload["contents"][0]["parts"][0]["text"])
+
+    def test_style_lint_paratranz_translator_uid_does_not_collapse(self) -> None:
+        """ParaTranz strings_all.json 中 uid 是译员 ID、id 才是词条主键，不得按译员 ID 静默去重塌缩。"""
+        src = self.save("pz_strings_all.json", [
+            {
+                "id": 100001, "uid": 5001, "stage": 1, "fileId": 200,
+                "key": "k1", "file": {"id": 200, "name": "ch3.rpy"},
+                "original": "First line.", "translation": "第一句正常译文。",
+            },
+            {
+                "id": 100002, "uid": 5001, "stage": 1, "fileId": 200,
+                "key": "k2", "file": {"id": 200, "name": "ch3.rpy"},
+                "original": "It supports basic simulation drills.",
+                "translation": "该据点用于进行基础的模拟演练。",
+            },
+            {
+                "id": 100003, "uid": None, "stage": 1, "fileId": 200,
+                "key": "k3", "file": {"id": 200, "name": "ch3.rpy"},
+                "original": "Third line.", "translation": "第三句正常译文。",
+            },
+        ])
+        rep = self.root / "lint_pz.json"
+        self.run_cli("style_lint.py", "--strings", src, "--report", rep, expected=0)
+        data = self.load(rep)
+        self.assertEqual(data["summary"]["checked_entries"], 3)
+        codes = [f["code"] for f in data["findings"]]
+        self.assertIn("L_TRANSLATIONESE", codes)
+        self.assertEqual(data["findings"][0]["uid"], "100002")
+
+
+class TestMtV18Quality(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def save(self, rel: str | Path, data: object) -> Path:
+        path = self.root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return path
+
+    @staticmethod
+    def load(path: Path):
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+
+    def run_cli(self, script: str, *args, expected: int | None = 0) -> subprocess.CompletedProcess:
+        res = subprocess.run(
+            [sys.executable, "-B", str(TOOL_DIR / script), *[str(a) for a in args]],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env={**os.environ, "PYTHONUTF8": "1"},
+            check=False,
+        )
+        if expected is not None:
+            self.assertEqual(res.returncode, expected, msg=f"STDOUT:\n{res.stdout}\nSTDERR:\n{res.stderr}")
+        return res
+
+    def test_qa_dead_br_count_removed_zero_cjk_lone_cr_and_bracket_labels(self) -> None:
+        # 1. 死函数 br_count 已删除
+        self.assertFalse(hasattr(qc, "br_count"))
+
+        # 2. W_ZERO_CJK_TRANSLATION 命中短词英文占位/未译，防误报缩写/代码/路径/camelCase/已知术语及已被其他规则覆盖条目
+        zc_pack = {
+            "pack_id": "pack_zc",
+            "matched_terms": [
+                {"term": "Alpha", "translation": "Alpha", "aliases": ["Alpha"], "tier": "strict"},
+                {"term": "beacon", "translation": "/beacon/", "aliases": ["beacon"], "tier": "strict"},
+            ],
+            "items": [
+                {"uid": "hit_1", "key": "k1", "file": "ui.json", "original": "Волшебник"},
+                {"uid": "hit_2", "key": "k2", "file": "ui.json", "original": "Настройки"},
+                {"uid": "hit_3", "key": "k3", "file": "ui.json", "original": "New Game"},
+                {"uid": "hit_4", "key": "k4", "file": "ui.json", "original": "START"},
+                {"uid": "hit_5", "key": "k5", "file": "ui.json", "original": "Я"},
+                {"uid": "ok_abbr", "key": "k6", "file": "ui.json", "original": "OK"},
+                {"uid": "ok_hp", "key": "k7", "file": "ui.json", "original": "HP +10 / MP"},
+                {"uid": "ok_fps", "key": "k8", "file": "ui.json", "original": "60 FPS"},
+                {"uid": "ok_snake", "key": "k9", "file": "ui.json", "original": "btn_start_game"},
+                {"uid": "ok_path", "key": "k10", "file": "ui.json", "original": "assets/ui/icon.png"},
+                {"uid": "ok_ext", "key": "k11", "file": "ui.json", "original": "config.json"},
+                {"uid": "ok_camel", "key": "k12", "file": "ui.json", "original": "playerName"},
+                {"uid": "ok_ver", "key": "k13", "file": "ui.json", "original": "v1.2.3"},
+                {"uid": "ok_vrange", "key": "k14", "file": "ui.json", "original": "v1...v2"},
+                {"uid": "ok_term", "key": "k15", "file": "ui.json", "original": "Alpha"},
+                {"uid": "ok_slash_term", "key": "k16", "file": "ui.json", "original": "/beacon/"},
+                {"uid": "ok_num", "key": "k17", "file": "ui.json", "original": "12345"},
+                {"uid": "ok_keybind", "key": "k18", "file": "ui.json", "original": "Ctrl+C"},
+                {"uid": "cov_en", "key": "k19", "file": "ui.json", "original": "Click here to start now"},
+                {"uid": "cov_cyr", "key": "k20", "file": "ui.json", "original": "Настройки"},
+            ],
+        }
+        zc_trans = {
+            "hit_1": "Wizard",
+            "hit_2": "Settings",
+            "hit_3": "New Game",
+            "hit_4": "START",
+            "hit_5": "Я",
+            "ok_abbr": "OK",
+            "ok_hp": "HP +10 / MP",
+            "ok_fps": "60 FPS",
+            "ok_snake": "btn_start_game",
+            "ok_path": "assets/ui/icon.png",
+            "ok_ext": "config.json",
+            "ok_camel": "playerName",
+            "ok_ver": "v1.2.3",
+            "ok_vrange": "v1...v2",
+            "ok_term": "Alpha",
+            "ok_slash_term": "/beacon/",
+            "ok_num": "12345",
+            "ok_keybind": "Ctrl+C",
+            "cov_en": "Click here to start now",
+            "cov_cyr": "Настройки",
+        }
+        rep_zc = qc.check_pack(zc_pack, zc_trans)
+        self.assertEqual(rep_zc["gate"], "PASS")
+        zc_hits = {w["uid"] for w in rep_zc["warnings"] if w["code"] == "W_ZERO_CJK_TRANSLATION"}
+        self.assertEqual(zc_hits, {"hit_1", "hit_2", "hit_3", "hit_4", "hit_5"})
+        # 已被 W_EN_RESIDUAL / W_NON_LATIN_RESIDUAL 覆盖的条目不得重复报 W_ZERO_CJK_TRANSLATION
+        warn_by_uid = {}
+        for w in rep_zc["warnings"]:
+            warn_by_uid.setdefault(w["uid"], set()).add(w["code"])
+        self.assertEqual(warn_by_uid["cov_en"], {"W_EN_RESIDUAL"})
+        self.assertEqual(warn_by_uid["cov_cyr"], {"W_NON_LATIN_RESIDUAL"})
+
+        # 关闭开关 --no-zero-cjk-check 后不再产生 W_ZERO_CJK_TRANSLATION
+        rep_zc_off = qc.check_pack(zc_pack, zc_trans, no_zero_cjk_check=True)
+        self.assertFalse(any(w["code"] == "W_ZERO_CJK_TRANSLATION" for w in rep_zc_off["warnings"]))
+
+        # 3. 孤立 \r 容忍：不配对 \n 的孤立 \r 不触发 W_NEWLINE_DIFF，但真实 \n/\r\n 差异仍严格报错
+        cr_pack = {
+            "pack_id": "pack_cr",
+            "matched_terms": [],
+            "items": [
+                {"uid": "1", "key": "cr1", "file": "yarn.json", "original": "Hello world!\r"},
+                {"uid": "2", "key": "cr2", "file": "yarn.json", "original": "Line 1\r\nLine 2\rLine 3"},
+                {"uid": "3", "key": "cr3", "file": "yarn.json", "original": "Line 1\r\nLine 2\rLine 3"},
+                {"uid": "4", "key": "cr4", "file": "yarn.json", "original": "Line 1\nLine 2"},
+            ],
+        }
+        rep_cr_ok = qc.check_pack(
+            cr_pack,
+            {
+                "1": "你好世界！",                 # 丢弃孤立 \r -> PASS
+                "2": "第一行\n第二行第三行",       # 保留真实 \r\n，丢弃孤立 \r -> PASS
+                "3": "第一行\n第二行\n第三行",     # 保留真实 \r\n 且把孤立 \r 转为 \n -> PASS
+                "4": "第一行\n第二行\r",           # 仅译文端多出孤立 \r -> PASS
+            },
+            strict_newline=True,
+        )
+        self.assertEqual(rep_cr_ok["gate"], "PASS")
+        self.assertEqual(rep_cr_ok["error_count"], 0)
+
+        rep_cr_fail = qc.check_pack(
+            cr_pack,
+            {
+                "1": "你好世界！",
+                "2": "第一行第二行第三行",         # 连真实 \r\n 也丢了 -> FAIL
+                "3": "第一行\n第二行\n第三行",
+                "4": "第一行第二行",               # 丢真实 \n -> FAIL
+            },
+            strict_newline=True,
+        )
+        self.assertEqual(rep_cr_fail["gate"], "FAIL")
+        self.assertEqual({(e["uid"], e["code"]) for e in rep_cr_fail["errors"]}, {("2", "W_NEWLINE_DIFF"), ("4", "W_NEWLINE_DIFF")})
+
+        # 4. 可选 --ignore-bracket-labels：默认严格报错，开启后仅豁免非 BBCode 方括号文本标签
+        br_pack = {
+            "pack_id": "pack_001",
+            "matched_terms": [],
+            "items": [
+                {"uid": "1", "key": "b1", "file": "ui.json", "original": "[Start Task] Go [Locked]", "existing_translation": "Wizard"},
+                {"uid": "2", "key": "b2", "file": "ui.json", "original": "[b]Bold[/b] [Optional]", "existing_translation": "[b]粗体[/b] [可选]"},
+                {"uid": "3", "key": "b3", "file": "ui.json", "original": "[b]Keep[/b] and [color=red]Red[/color] [icon=sword]", "existing_translation": "全丢了"},
+            ],
+        }
+        # 默认严格基线：uid 1 报 E_MARK_MISMATCH
+        rep_strict = qc.check_pack(
+            br_pack,
+            {
+                "1": "[开始任务] 出发 [已锁定]",
+                "2": "[b]粗体[/b] [可选]",
+                "3": "[b]保留[/b]和[color=red]红色[/color][icon=sword]",
+            },
+        )
+        self.assertEqual({(e["uid"], e["code"]) for e in rep_strict["errors"]}, {("1", "E_MARK_MISMATCH"), ("2", "E_MARK_MISMATCH")})
+
+        # 开启 ignore_bracket_labels：uid 1/2 放行，uid 3 丢失成对 BBCode 或含 '=' 标签仍严格 FAIL
+        rep_ignore_ok = qc.check_pack(
+            br_pack,
+            {
+                "1": "[开始任务] 出发 [已锁定]",
+                "2": "[b]粗体[/b] [可选]",
+                "3": "[b]保留[/b]和[color=red]红色[/color][icon=sword]",
+            },
+            ignore_bracket_labels=True,
+        )
+        self.assertEqual(rep_ignore_ok["gate"], "PASS")
+        self.assertEqual(rep_ignore_ok["error_count"], 0)
+
+        rep_ignore_bb_fail = qc.check_pack(
+            br_pack,
+            {
+                "1": "[开始任务] 出发 [已锁定]",
+                "2": "粗体 [可选]",                  # 丢弃 [b]...[/b] -> 仍报错
+                "3": "[b]保留[/b]和红色",            # 丢弃 [color=red]/[/color]/[icon=sword] -> 仍报错
+            },
+            ignore_bracket_labels=True,
+        )
+        self.assertEqual(rep_ignore_bb_fail["gate"], "FAIL")
+        self.assertEqual({(e["uid"], e["code"]) for e in rep_ignore_bb_fail["errors"]}, {("2", "E_MARK_MISMATCH"), ("3", "E_MARK_MISMATCH")})
+
+        # CLI 集成验证：--ignore-bracket-labels + --no-zero-cjk-check + --compare-baseline
+        pdir = self.root / "qa_cli_packs"
+        tdir = self.root / "qa_cli_trans"
+        self.save("qa_cli_packs/index.json", {"packs": [{"pack_id": "pack_001"}]})
+        self.save("qa_cli_packs/pack_001.json", {
+            "pack_id": "pack_001",
+            "matched_terms": [],
+            "items": [
+                {"uid": "1", "key": "b1", "file": "ui.json", "original": "[Start Task] Go", "existing_translation": "Wizard"},
+            ],
+        })
+        self.save("qa_cli_trans/pack_001_out.json", {"1": "[开始任务] 出发"})
+        rep_cli = self.root / "qa_cli_rep.json"
+        self.run_cli(
+            "qa_check.py",
+            "--packs-dir", pdir, "--trans-dir", tdir,
+            "--ignore-bracket-labels", "--no-zero-cjk-check", "--compare-baseline",
+            "--report", rep_cli, expected=0,
+        )
+        cli_data = self.load(rep_cli)
+        self.assertEqual(cli_data["overall_gate"], "PASS")
+        self.assertTrue(cli_data["options"]["ignore_bracket_labels"])
+        self.assertTrue(cli_data["options"]["no_zero_cjk_check"])
+        self.assertNotIn("W_ZERO_CJK_TRANSLATION", cli_data["baseline_comparison"]["baseline"]["warning_codes"])
+
+    def test_style_lint_containers_italic_stage_pass_c_denoise_and_worldview(self) -> None:
+        # 1. 容器键兼容：units / entries / terms 以及 --json-key 显式指定
+        for container_key, rows in (
+            ("units", [{"uid": "u1", "file": "a.json", "original": "Hi", "translation": "他迫不急待地跑了。"}]),
+            ("entries", [{"id": "e1", "file": "a.json", "original": "Hi", "translation": "他迫不急待地跑了。"}]),
+            ("terms", [{"id": "t1", "file": "g.json", "term": "Sword", "translation": "他迫不急待地挥剑。"}]),
+        ):
+            with self.subTest(container_key=container_key):
+                src = self.save(f"c_{container_key}.json", {container_key: rows})
+                rep = self.root / f"rep_{container_key}.json"
+                self.run_cli("style_lint.py", "--strings", src, "--report", rep, expected=0)
+                data = self.load(rep)
+                self.assertEqual(data["summary"]["checked_entries"], 1)
+                self.assertEqual([f["code"] for f in data["findings"]], ["L_TYPO_VARIANT"])
+
+        custom_src = self.save("c_custom.json", {
+            "my_lines": [{"uid": "m1", "file": "c.json", "original": "Go", "translation": "他走头无路了。"}],
+        })
+        rep_custom = self.root / "rep_custom.json"
+        self.run_cli("style_lint.py", "--strings", custom_src, "--json-key", "my_lines", "--report", rep_custom, expected=0)
+        self.assertEqual([f["code"] for f in self.load(rep_custom)["findings"]], ["L_TYPO_VARIANT"])
+        # 错误的 --json-key 应明确报错退出 1
+        self.run_cli("style_lint.py", "--strings", custom_src, "--json-key", "missing_key", expected=1)
+
+        # 2. L_VOICE_FORBIDDEN / L_VOICE_HONORIFIC 剥离大小写不敏感的 <i>...</i> 舞台旁白
+        voices_path = self.save("v_bram.json", [
+            {
+                "name": "Bram",
+                "zh": "布拉姆",
+                "aliases": ["Bram"],
+                "forbidden_terms": ["靴子", "阁下"],
+                "disallow_nin": True,
+                "require_self_pronoun": "咱",
+            },
+        ])
+        stage_rows = [
+            # 禁词与自称「我」「您」都在 <I>...</i> 舞台说明内，台词正文合规 -> 0 告警
+            {
+                "id": 1, "file": "dlg.json", "key": "k1", "speaker": "Bram",
+                "original": "<I>Bram nudges the box with his boot. I bow to you.</i> I will handle this.",
+                "translation": "<I>布拉姆用靴子拨了拨箱子，我对阁下与您微微点头。</i>咱来收拾残局。",
+            },
+            # 舞台说明之外出现禁用词「阁下」-> 必须命中 L_VOICE_FORBIDDEN
+            {
+                "id": 2, "file": "dlg.json", "key": "k2", "speaker": "Bram",
+                "original": "<i>Bram sighs.</i> My lord, wait.",
+                "translation": "<i>布拉姆叹了口气。</i>阁下请留步。",
+            },
+            # 舞台说明之外用了通用「我」-> 必须命中 L_VOICE_HONORIFIC
+            {
+                "id": 3, "file": "dlg.json", "key": "k3", "speaker": "Bram",
+                "original": "<I>He steps forward.</I> I am ready.",
+                "translation": "<I>他上前一步。</I>我准备好了。",
+            },
+        ]
+        stage_src = self.save("stage_voice.json", stage_rows)
+        rep_stage = self.root / "rep_stage.json"
+        self.run_cli("style_lint.py", "--strings", stage_src, "--voices", voices_path, "--report", rep_stage, expected=0)
+        stage_findings = {(f["uid"], f["code"]) for f in self.load(rep_stage)["findings"]}
+        self.assertNotIn(("1", "L_VOICE_FORBIDDEN"), stage_findings)
+        self.assertNotIn(("1", "L_VOICE_HONORIFIC"), stage_findings)
+        self.assertIn(("2", "L_VOICE_FORBIDDEN"), stage_findings)
+        self.assertIn(("3", "L_VOICE_HONORIFIC"), stage_findings)
+
+        # 3. L_TERM_DRIFT Pass C 降噪 + 最长 span 覆盖掩码 + 真漂移保真（科文 vs 柯文）
+        drift_rows = [
+            # 真漂移：Corvin 在 ch1 叫「科文」，ch2 叫「柯文」
+            {"id": 10, "file": "ch1.json", "key": "c1", "original": "Ask Corvin about the map.", "translation": "去问科文地图的事。"},
+            {"id": 11, "file": "ch1.json", "key": "c2", "original": "Tell Corvin to wait here.", "translation": "让科文在这儿等着。"},
+            {"id": 12, "file": "ch2.json", "key": "c3", "original": "Send Corvin to the harbor.", "translation": "派柯文去港口。"},
+            {"id": 13, "file": "ch2.json", "key": "c4", "original": "Thank Corvin for his help.", "translation": "替大家谢过柯文。"},
+            # 假阳性 1：头衔/姓氏前缀 Lady Eleanor Vance vs Eleanor（ch1 埃莉诺·万斯夫人/万斯夫人 vs ch2 埃莉诺夫人/埃莉诺女士）
+            {"id": 20, "file": "ch1.json", "key": "s1", "original": "Greet Lady Eleanor Vance politely.", "translation": "向万斯夫人礼貌致意。"},
+            {"id": 21, "file": "ch1.json", "key": "s2", "original": "Escort Lady Eleanor Vance inside.", "translation": "护送万斯夫人进屋。"},
+            {"id": 22, "file": "ch2.json", "key": "s3", "original": "Ask Lady Eleanor Vance for help.", "translation": "请埃莉诺夫人出手相助。"},
+            {"id": 23, "file": "ch2.json", "key": "s4", "original": "Inform Lady Eleanor Vance tonight.", "translation": "今晚通知埃莉诺夫人。"},
+            {"id": 24, "file": "ch1.json", "key": "s5", "original": "Tell Eleanor the storm passed.", "translation": "告诉埃莉诺暴风雨停了。"},
+            {"id": 25, "file": "ch2.json", "key": "s6", "original": "Ask Eleanor about the letter.", "translation": "向埃莉诺打听那封信。"},
+            # 假阳性 2：短词 Pa（译单字「爸」）与 Liam/Nora 共现，不得误报 Pa 漂移
+            {"id": 30, "file": "ch1.json", "key": "p1", "original": "Tell Pa that Liam arrived.", "translation": "告诉爸，利亚姆已经到了。"},
+            {"id": 31, "file": "ch1.json", "key": "p2", "original": "Ask Pa to meet Liam outside.", "translation": "叫爸去外面见利亚姆。"},
+            {"id": 32, "file": "ch2.json", "key": "p3", "original": "Tell Pa that Nora returned.", "translation": "告诉爸，诺拉回来了。"},
+            {"id": 33, "file": "ch2.json", "key": "p4", "original": "Ask Pa to help Nora today.", "translation": "叫爸今天帮帮诺拉。"},
+            # 假阳性 3：中文虚字/动词粘连（找罗文/跟罗文 vs 罗文说/罗文道）
+            {"id": 40, "file": "ch1.json", "key": "o1", "original": "Go find Rowan at noon.", "translation": "中午去跟罗文碰头。"},
+            {"id": 41, "file": "ch1.json", "key": "o2", "original": "Always trust Rowan here.", "translation": "在这儿跟罗文走没错。"},
+            {"id": 42, "file": "ch2.json", "key": "o3", "original": "Listen when Rowan speaks.", "translation": "罗文说话时留心听。"},
+            {"id": 43, "file": "ch2.json", "key": "o4", "original": "Remember what Rowan warned.", "translation": "记住罗文说的警告。"},
+            # 假阳性 4：短地名嵌套在官方长地名内（Official: Silver Bay Harbor；单独 Silver Bay 一致译「银湾」）
+            {"id": 50, "file": "ch1.json", "key": "b1", "original": "Sail from Silver Bay Harbor.", "translation": "从银湾大港起航。"},
+            {"id": 51, "file": "ch1.json", "key": "b2", "original": "Anchor at Silver Bay Harbor.", "translation": "在银湾大港抛锚。"},
+            {"id": 52, "file": "ch2.json", "key": "b3", "original": "Fish in Silver Bay today.", "translation": "今天去银湾捕鱼。"},
+            {"id": 53, "file": "ch2.json", "key": "b4", "original": "Cross Silver Bay at dawn.", "translation": "黎明横渡银湾。"},
+        ]
+        terms_path = self.save("official_terms.json", {
+            "terms": [{"term": "Silver Bay Harbor", "translation": "银湾大港", "aliases": ["Silver Bay Harbor"]}],
+        })
+        drift_src = self.save("drift_v18.json", drift_rows)
+        rep_drift = self.root / "rep_drift.json"
+        self.run_cli("style_lint.py", "--strings", drift_src, "--terms", terms_path, "--report", rep_drift, expected=0)
+        drift_findings = [f for f in self.load(rep_drift)["findings"] if f["code"] == "L_TERM_DRIFT"]
+        drift_entities = {f["evidence"]["entity"] for f in drift_findings}
+        self.assertIn("Corvin", drift_entities)
+        self.assertNotIn("Eleanor Vance", drift_entities)
+        self.assertNotIn("Lady Eleanor Vance", drift_entities)
+        self.assertNotIn("Eleanor", drift_entities)
+        self.assertNotIn("Pa", drift_entities)
+        self.assertNotIn("Rowan", drift_entities)
+        self.assertNotIn("Silver Bay", drift_entities)
+
+        # 4. --worldview non-cn 文化穿越词检查（默认关闭，仅传 non-cn 开启，low 级别且不误伤通用成语/口语）
+        wv_rows = [
+            {"id": 1, "file": "f.json", "key": "w1", "original": "Speak of the devil.", "translation": "说曹操，曹操到。"},
+            {"id": 2, "file": "f.json", "key": "w2", "original": "Like a mastermind.", "translation": "他自诩诸葛亮，却忘了阎王和孟婆的规矩。"},
+            {"id": 3, "file": "f.json", "key": "w3", "original": "Heaven and legends.", "translation": "玉皇大帝、孙悟空、唐僧和如来都不是这里的神明。"},
+            {"id": 4, "file": "f.json", "key": "w4", "original": "Poetic night.", "translation": "举头望明月，春风又绿江南岸。"},
+            {"id": 5, "file": "f.json", "key": "w5", "original": "Idiom and rough talk.", "translation": "这步画龙点睛，老子才不是井底之蛙。"},
+        ]
+        wv_src = self.save("wv.json", wv_rows)
+        rep_wv_default = self.root / "rep_wv_default.json"
+        self.run_cli("style_lint.py", "--strings", wv_src, "--report", rep_wv_default, expected=0)
+        self.assertFalse(any(f["code"] == "L_WORLDVIEW_ANACHRONISM" for f in self.load(rep_wv_default)["findings"]))
+
+        rep_wv_on = self.root / "rep_wv_on.json"
+        self.run_cli("style_lint.py", "--strings", wv_src, "--worldview", "non-cn", "--report", rep_wv_on, expected=0)
+        wv_data = self.load(rep_wv_on)
+        wv_hits = [f for f in wv_data["findings"] if f["code"] == "L_WORLDVIEW_ANACHRONISM"]
+        self.assertEqual({f["uid"] for f in wv_hits}, {"1", "2", "3", "4"})
+        self.assertTrue(all(f["severity"] == "low" for f in wv_hits))
+        self.assertEqual(wv_data["options"]["worldview"], "non-cn")
 
 
 if __name__ == "__main__":

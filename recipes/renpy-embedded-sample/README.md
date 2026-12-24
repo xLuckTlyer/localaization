@@ -6,7 +6,7 @@
 
 - **路径与语言**：`--game-dir` 为只读源目录；`--tl-dir` 指向单一语言；`--out-dir` 是新的补丁目录；`--stage` 是合并完源码、翻译和资源的测试目录。位置表、译文和报告另存。检查 `--exclude-glob`，扫描默认排除 `tl/` 与 `**/sample.rpy`，被排除文件里的比较也不会成为判断依据。
 - **逻辑名表**：核对扫描器识别的调用名、比较方法 `_METHODS`、资源后缀 `_RESOURCE`、标记 `_MARKUP` 和检查器的 `_CONTROLS`。逐项登记角色名、状态枚举、字典键、分支条件和自定义标签。相同英文在不同位置可能需要不同处理，不可按原文整批替换。
-- **双语显示**：修改 `--src-lang`、`--lang`、`DEFAULT_NO_APPEND`、`DECOR_OPEN`、`DECOR_CLOSE`、`CN_BTN_RE` 和 `BILINGUAL_BTN`，核对设置页按钮文本与回调。`--no-append` 按文件名追加纯中文例外。`--extra-strings` 可重复传入相对 `game` 的树外脚本，仅提取其 strings 块。
+- **双语显示**：修改 `--src-lang`、`--lang`、`DEFAULT_NO_APPEND`、`DECOR_OPEN`、`DECOR_CLOSE`、`CN_BTN_RE` 和 `BILINGUAL_BTN`，核对设置页按钮文本与回调。`--no-append` 按文件名追加纯中文例外。`--extra-strings` 可重复传入相对 `game` 的树外脚本，仅提取其 strings 块；若同一文件已定义 `translate <lang> strings:`，会自动跳过其中已有的目标语言 `old` 键（0 条新增时跳过写出并清理同名旧文件），防止双语重键。
 - **字体**：列出游戏实际用到的每个字体及授权。重定 `CHAR_RANGES`、`EXTRA_CHARS`、字源优先级、字重、`SAMPLE_TEXT` 和像素格尺寸。不要把示例字符集当成游戏的完整字符集。
 
 ## 从扫描到检查
@@ -38,5 +38,5 @@ python font_coverage_gate.py --game-root stage/game --font fonts/body.ttf fonts/
 ## 可选步骤与验证
 
 - `font_supplement.py --target <目标TTF> --source <字源> --chars <缺字文本> --out <新TTF>` 只适用于目标含 `glyf` 的字体。`--chars` 可读纯文本或 JSON 数组；不要直接传整份检查报告。按需加 `--bitmap-json`、`--pixel-grid` 和 `--proof`，审查基线、字重、笔画，换入副本后重跑字体检查。
-- `build_bilingual_tl.py --stage-game stage/game --out bilingual-output --src-lang zh --lang bilingual` 生成独立镜像。核对 `selfcheck.json`、逐文件条数、跳过项、标签和 `screens.rpy.diff`；按钮锚点未匹配时需手工接入。单行双引号以外的写法、直接写入源码的中文、树外翻译和未复制的资源都需另查。
-- 用 `python test_renpy_tools.py -v` 跑离线回归，覆盖定位、成对修改和全树检查。每次合并后再用匹配版本的 SDK 做脚本检查，在隔离副本中切换语言，走通知、菜单、条件分支和读档路径，核对字体及长文本换行。
+- [build_bilingual_tl.py](build_bilingual_tl.py) `--stage-game stage/game --out bilingual-output --src-lang zh --lang bilingual` 生成独立镜像。核对 `selfcheck.json`、逐文件条数、跳过项、标签和 `screens.rpy.diff`；按钮锚点未匹配时需手工接入。单行双引号以外的写法、直接写入源码的中文、树外翻译和未复制的资源都需另查。
+- 用 `python -B test_renpy_tools.py -v`（见 [test_renpy_tools.py](test_renpy_tools.py)）跑离线回归，覆盖定位、成对修改、全树检查与双语 `--extra-strings` 重键守卫。每次合并后再用匹配版本的 SDK 做脚本检查，在隔离副本中切换语言，走通知、菜单、条件分支和读档路径，核对字体及长文本换行。
