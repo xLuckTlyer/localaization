@@ -49,6 +49,7 @@ PAREN_NOTE_RE = re.compile(r"\s*[\(（][^\)）]*[\)）]")
 UI_NOTE_RE = re.compile(r"(?i)(?:^|[\s,;/、，；])(?:ui|hud|menu|button|ui用|界面|菜单|按钮|按键|控件)(?:$|[\s,;/、，；])")
 UI_FILE_RE = re.compile(r"(?i)(?:^|[/_-])(ui|hud|menu|tooltip|tooltips|tutorial|tutorials|achievement|achievements|dictionary|airlocalization|interface|strings_ui)")
 DEFAULT_GROUP_RE = re.compile(r"^([A-Za-z0-9]+_[A-Za-z0-9-]{4,})_")
+HTML_CONTEXT_RE = re.compile(r"<(?:div|span|p|br|strong|em|b|i|img|table|tr|td|a|style)\b", re.IGNORECASE)
 
 POLISH_BASELINE = """## 通用中文润色基线（仅作参考）
 - 官方公告和项目风格指南始终优先于本基线，例如窄 UI 指定使用半角括号或半角省略号时从其规定。
@@ -503,6 +504,7 @@ def build_prompt_texts(
     enable_discovery: bool = False,
     polish_baseline: bool | None = None,
     reference_card: str = "",
+    include_context: bool = True,
 ) -> tuple[str, str]:
     strict_terms = [t for t in matched_terms if t.get("tier") == "strict"]
     context_terms = [t for t in matched_terms if t.get("tier") != "strict"]
@@ -600,7 +602,7 @@ def build_prompt_texts(
         entry["original"] = it["original"]
         if "dup_of" in it:
             entry["dup_of"] = it["dup_of"]
-        if it.get("context"):
+        if include_context and it.get("context"):
             entry["context"] = it["context"]
         if it.get("marks"):
             entry["preserve_marks"] = it["marks"]
@@ -640,8 +642,8 @@ def build_prompt_texts(
         fixed.append(POLISH_BASELINE)
     if reference_card.strip():
         fixed.append(
-            "## 自定义次级参考卡\n\n"
-            "本参考卡仅为可选自定义次级译风与措辞参考，优先级严格低于官方公告与项目已锁定的《风格指南》；"
+            "## 个人风格参考卡（次级参考）\n\n"
+            "本参考卡仅为次级个人译风与措辞习惯参考，优先级严格低于官方公告与项目已锁定的《风格指南》；"
             "凡与官方公告、项目《风格指南》或本批硬术语存在冲突时，必须无条件以官方公告、风格指南与硬术语为准。\n\n"
             + reference_card.strip()
         )
@@ -649,6 +651,55 @@ def build_prompt_texts(
     full_prompt = separator.join([*fixed, gem_body])
 
     return full_prompt, gem_body
+
+
+def compute_chunk_breakdown(
+    chunk: list[dict[str, Any]],
+    matched_terms: list[dict[str, Any]],
+    matched_voices: list[dict[str, Any]],
+    est_in_full: int,
+    est_in_gem: int,
+    *,
+    mode: str,
+    include_draft_hint: bool,
+    include_context: bool,
+) -> dict[str, int]:
+    """估算本包提示词各组成块占比，仅用于成本透明与 context 异常膨胀提醒（不阻断切包）。"""
+    orig_text = "\n".join(str(it.get("original") or "") for it in chunk)
+    ctx_texts = [str(it.get("context") or "") for it in chunk if include_context and it.get("context")]
+    ctx_text = "\n".join(ctx_texts)
+    if mode == "audit":
+        draft_text = "\n".join(str(it.get("existing_translation") or "") for it in chunk)
+    elif mode == "review" or include_draft_hint:
+        draft_text = "\n".join(str(it.get("existing_translation") or "") for it in chunk if it.get("existing_translation"))
+    else:
+        draft_text = ""
+    marks_text = "\n".join(json.dumps(it["marks"], ensure_ascii=False) for it in chunk if it.get("marks"))
+    terms_text = "\n".join(f"{t.get('term', '')} {t.get('translation', '')} {t.get('note', '')}" for t in matched_terms)
+    voices_text = "\n".join(json.dumps(card, ensure_ascii=False) for card in matched_voices)
+
+    orig_tok = estimate_tokens(orig_text) if orig_text else 0
+    ctx_tok = estimate_tokens(ctx_text) if ctx_text else 0
+    draft_tok = estimate_tokens(draft_text) if draft_text else 0
+    marks_tok = estimate_tokens(marks_text) if marks_text else 0
+    terms_tok = estimate_tokens(terms_text) if terms_text else 0
+    voices_tok = estimate_tokens(voices_text) if voices_text else 0
+    fixed_tok = max(0, est_in_full - est_in_gem)
+    shell_tok = max(0, est_in_gem - orig_tok - ctx_tok - draft_tok - marks_tok - terms_tok - voices_tok)
+    html_ctx_items = sum(1 for c in ctx_texts if HTML_CONTEXT_RE.search(c))
+    return {
+        "original_chars": sum(len(str(it.get("original") or "")) for it in chunk),
+        "context_chars": sum(len(c) for c in ctx_texts),
+        "html_context_items": html_ctx_items,
+        "original_tokens": orig_tok,
+        "context_tokens": ctx_tok,
+        "existing_draft_tokens": draft_tok,
+        "preserve_marks_tokens": marks_tok,
+        "terms_tokens": terms_tok,
+        "voices_tokens": voices_tok,
+        "fixed_prompt_tokens": fixed_tok,
+        "protocol_and_json_shell_tokens": shell_tok,
+    }
 
 
 def extract_group_id(item: dict[str, Any], group_re: re.Pattern[str] | None) -> str | None:
@@ -764,7 +815,7 @@ def main() -> int:
     parser.add_argument("--files", type=Path, default=None, help="可选：ParaTranz 文件列表 JSON（files.json）")
     parser.add_argument("--terms", nargs="*", default=[], help="可选：一个或多个 ParaTranz 术语分页 JSON（支持通配符）")
     parser.add_argument("--style-guide", type=Path, default=None, help="可选：风格指南 Markdown 文件路径")
-    parser.add_argument("--reference-card", type=Path, default=None, help="可选：自定义次级参考卡 Markdown（置于公告与风格指南之后）")
+    parser.add_argument("--reference-card", type=Path, default=None, help="可选：个人风格参考卡 Markdown（次级参考，置于公告与风格指南之后）")
     baseline = parser.add_mutually_exclusive_group()
     baseline.add_argument("--polish-baseline", action="store_true", help="加入通用中文润色基线（未指定 --style-guide 时默认开启）")
     baseline.add_argument("--no-polish-baseline", dest="polish_baseline", action="store_false", help="关闭通用中文润色基线")
@@ -786,6 +837,7 @@ def main() -> int:
     parser.add_argument("--max-words", type=int, default=2500, help="每批最大英文词数（默认 2500）")
     parser.add_argument("--group-key-regex", default="", help="可选：自定义逻辑分组正则（捕获第 1 组作为组 ID，默认自动识别 prefix_id_ 形式避免切碎事件；传 'none' 关闭）")
     parser.add_argument("--omit-key", action="store_true", help="不在发给 AI 的条目中附带 key 字段（默认保留，帮助模型识别标题/选项/事件归属）")
+    parser.add_argument("--omit-context", action="store_true", help="不在发给 AI 的条目中附带 context 字段（用于上游 context 误含大段 HTML 样式或重复前后文时剥离重切）")
     parser.add_argument("--include-draft-hint", action="store_true", help="translate 模式下也附带现有未校对译文作参考（review 模式默认自动附带）")
     parser.add_argument("--include-ui-terms-in-narrative", action="store_true", help="即使在非 UI 叙事文件中也把 note 标为 UI 的术语放入 B 档参考（默认过滤防误伤）")
     parser.add_argument("--out-dir", required=True, type=Path, help="输出目录")
@@ -838,6 +890,8 @@ def main() -> int:
         fixed_meta["reference_card_sha256"] = hashlib.sha256(ref_bytes).hexdigest()
     if args.enable_discovery:
         fixed_meta["enable_discovery"] = True
+    if args.omit_context:
+        fixed_meta["omit_context"] = True
     pack_created_at_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     file_re = re.compile(args.file_filter, re.IGNORECASE) if args.file_filter else None
     key_re = re.compile(args.key_filter, re.IGNORECASE) if args.key_filter else None
@@ -914,6 +968,7 @@ def main() -> int:
     total_in_full = 0
     total_in_gem = 0
     total_out_est = 0
+    breakdown_totals: Counter[str] = Counter()
 
     for i, chunk in enumerate(chunks, 1):
         pack_id = f"pack_{i:03d}"
@@ -936,6 +991,7 @@ def main() -> int:
             enable_discovery=args.enable_discovery,
             polish_baseline=args.polish_baseline,
             reference_card=reference_card,
+            include_context=not args.omit_context,
         )
         words_sum = sum(x["words"] for x in chunk)
         est_in_full = estimate_tokens(prompt_full)
@@ -948,6 +1004,17 @@ def main() -> int:
         total_in_full += est_in_full
         total_in_gem += est_in_gem
         total_out_est += est_out
+        chunk_bd = compute_chunk_breakdown(
+            chunk,
+            matched_terms,
+            matched_voices,
+            est_in_full,
+            est_in_gem,
+            mode=args.mode,
+            include_draft_hint=args.include_draft_hint,
+            include_context=not args.omit_context,
+        )
+        breakdown_totals.update(chunk_bd)
 
         strict_cnt = sum(1 for t in matched_terms if t["tier"] == "strict")
         context_cnt = len(matched_terms) - strict_cnt
@@ -994,6 +1061,47 @@ def main() -> int:
 
     chosen_words = sum(x["words"] for x in chosen)
     scale_factor = (total_eligible_words / chosen_words) if chosen_words > 0 else 1.0
+    orig_chars = breakdown_totals["original_chars"]
+    ctx_chars = breakdown_totals["context_chars"]
+    ctx_ratio = round(ctx_chars / orig_chars, 2) if orig_chars > 0 else 0.0
+    html_ctx_items = breakdown_totals["html_context_items"]
+    input_breakdown = {
+        "original_chars": orig_chars,
+        "context_chars": ctx_chars,
+        "context_to_original_ratio": ctx_ratio,
+        "html_context_items": html_ctx_items,
+        "original_tokens": breakdown_totals["original_tokens"],
+        "context_tokens": breakdown_totals["context_tokens"],
+        "existing_draft_tokens": breakdown_totals["existing_draft_tokens"],
+        "preserve_marks_tokens": breakdown_totals["preserve_marks_tokens"],
+        "terms_tokens": breakdown_totals["terms_tokens"],
+        "voices_tokens": breakdown_totals["voices_tokens"],
+        "fixed_prompt_tokens": breakdown_totals["fixed_prompt_tokens"],
+        "protocol_and_json_shell_tokens": breakdown_totals["protocol_and_json_shell_tokens"],
+    }
+    pack_warnings: list[dict[str, str]] = []
+    if orig_chars > 0 and ctx_chars > orig_chars * 1.5 and ctx_chars >= 500:
+        pack_warnings.append(
+            {
+                "code": "W_CONTEXT_BLOAT",
+                "detail": (
+                    f"context 总字符数 ({ctx_chars:,}) 为原文 ({orig_chars:,}) 的 {ctx_ratio:.2f} 倍（>1.5x）；"
+                    "请先核查是否误打包了重复前后文、HTML 排版代码或开发元数据——"
+                    "若属误打包，请先清洗或加 --omit-context 重切；若确属必要语境，提醒流程成本后可继续。"
+                ),
+            }
+        )
+    if html_ctx_items > 0:
+        pack_warnings.append(
+            {
+                "code": "W_CONTEXT_HTML",
+                "detail": (
+                    f"检测到 {html_ctx_items} 条 context 含 HTML 标签（如 <div>/<img>/样式代码）；"
+                    "原样发送会额外消耗字数并可能干扰模型，若非刻意提供给 AI，建议先剥离 HTML 或加 --omit-context 重切。"
+                ),
+            }
+        )
+
     index_payload = {
         "schema_version": 2,
         "mode": args.mode,
@@ -1015,6 +1123,8 @@ def main() -> int:
             "projected_full_scope_scale": round(scale_factor, 2),
             "projected_full_input_tokens_gem": int(round(total_in_gem * scale_factor)),
             "projected_full_output_tokens": int(round(total_out_est * scale_factor)),
+            "input_breakdown": input_breakdown,
+            "warnings": pack_warnings,
         },
         "packs": index_entries,
     }
@@ -1028,8 +1138,14 @@ def main() -> int:
         f"  输入文件数：{len(string_paths)} | 符合条件全量：{total_eligible} 条 / {total_eligible_words:,} 英文词\n"
         f"  本轮切包范围：{len(chosen)} 条 / {chosen_words:,} 英文词 → 共 {len(chunks)} 包\n"
         f"  本轮估算 Token：完整提示词输入 ~{total_in_full:,} | Gem 模式输入 ~{total_in_gem:,} | 预期输出 ~{total_out_est:,}\n"
+        f"  输入构成估算：原文 ~{input_breakdown['original_tokens']:,} | context ~{input_breakdown['context_tokens']:,}（{ctx_ratio:.2f}x 原文）"
+        f" | 现译 ~{input_breakdown['existing_draft_tokens']:,} | 标记提示 ~{input_breakdown['preserve_marks_tokens']:,}"
+        f" | 术语 ~{input_breakdown['terms_tokens']:,} | 声音卡 ~{input_breakdown['voices_tokens']:,}"
+        f" | 固定前缀 ~{input_breakdown['fixed_prompt_tokens']:,} | 协议与JSON壳 ~{input_breakdown['protocol_and_json_shell_tokens']:,}\n"
         f"  按当前切包口径外推全量（×{scale_factor:.2f}）：输入 ~{int(round(total_in_gem * scale_factor)):,} / 输出 ~{int(round(total_out_est * scale_factor)):,}"
     )
+    for w in pack_warnings:
+        print(f"  [WARN:{w['code']}] {w['detail']}")
     return 0
 
 

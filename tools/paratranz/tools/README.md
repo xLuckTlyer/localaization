@@ -42,7 +42,7 @@ $summary | Select-Object pages, expectedPages, strings, expectedStrings
 & $tool -Action UpdateString -ProjectId $projectId -StringId 123 -Translation '继续' -DryRun -Force
 ```
 
-新增时检查 `effectiveRemotePath`。已有文件更新必须从最新 `Files` 复制路径，默认不要加 `-ForceOverwrite`，批写前先跑单文件金丝雀确认 `stage` 变化。`UpdateString` 仅将显式传入的参数（`-Translation` / `-Stage`）写入请求体，单独改阶段（如 `-Stage 0` 或 `-Stage 2`）不会误发空译文清空线上文本；确需清空时再显式传入 `-Translation ''`。其他写操作、覆盖风险和回读步骤见操作清单。Windows PowerShell 5.1 可预演上传，真实上传、文件译文更新、术语导入及图片上传使用 PowerShell 7+。
+新增时检查 `effectiveRemotePath`。针对 5 项高危文件/术语写操作（`UploadFile`、`UpdateFileTranslation`、`DeleteFile`、`ImportTerms`、`DeleteTerm`），`-DryRun -Force` 会输出绑定操作、项目、目标与本地文件 SHA-256 的 12 位 `confirmHash`；真实执行时自动核对项目成员数——**多人协作项目（`members > 1` 或人数未知）强制要求携带匹配的 `-ConfirmHash`**，单人自管项目（`members <= 1`）可省略（显式传错码仍拒），`UpdateString` 不受此限以免拖慢批量单条更新。已有文件更新必须从最新 `Files` 复制路径，默认不要加 `-ForceOverwrite`，批写前先跑单文件金丝雀确认 `stage` 变化。`UpdateString` 仅将显式传入的参数（`-Translation` / `-Stage`）写入请求体，单独改阶段（如 `-Stage 0` 或 `-Stage 2`）不会误发空译文清空线上文本；确需清空时再显式传入 `-Translation ''`。其他写操作、覆盖风险和回读步骤见操作清单。Windows PowerShell 5.1 可预演上传，真实上传、文件译文更新、术语导入及图片上传使用 PowerShell 7+。
 
 ## 离线测试
 

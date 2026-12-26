@@ -1206,6 +1206,7 @@ def main() -> int:
     parser.add_argument("--compare-baseline", action="store_true", help="使用完全相同的 QA 参数同时评测 pack_*.json 内置原译基线，输出同口径对照与改写统计")
     parser.add_argument("--render-diff", type=Path, default=None, help="可选：自动生成同口径 Markdown 逐条对照报告（会自动启用 --compare-baseline）")
     parser.add_argument("--audit-guide", type=Path, default=None, help="可选：核验风格指南 SHA-256 与切包封签是否一致（防切包后倒灌改指南）")
+    parser.add_argument("--strict-guide", action="store_true", help="即使不导出初稿，指南盲测审计失败（guide_audit.ok=false）也将整体门禁判为 FAIL（启用 --export-pz 时指南审计失败始终阻断导出）")
     parser.add_argument("--samples-meta", type=Path, default=None, help="可选：配合 --audit-guide 使用，核验指南引用的词条 ID 是否越界翻查样本外数据")
     parser.add_argument("--allow-partial", action="store_true", help="允许仅校验 trans-dir 中已完成的包")
     parser.add_argument("--propagate-dups", action="store_true", help="按 dup_of 强制使用同包或跨包主条目译文；缺少主译文时即使允许部分校验也报错")
@@ -1215,7 +1216,7 @@ def main() -> int:
 
     if args.audit_dir is not None:
         if (args.export_pz or args.report or args.render_diff or args.compare_baseline
-                or args.audit_guide or args.samples_meta or args.allow_partial or args.propagate_dups
+                or args.audit_guide or args.strict_guide or args.samples_meta or args.allow_partial or args.propagate_dups
                 or args.strict_newline or args.check_context_terms or args.ignore_cjk_space
                 or args.no_zero_cjk_check or args.ignore_bracket_labels):
             parser.error("--audit-dir 仅汇总二审结果，不支持译文 QA、对照、指南审计或导出参数")
@@ -1233,6 +1234,8 @@ def main() -> int:
         return 2 if summary["errors"] else 0
     if not args.report:
         parser.error("--trans-dir 需要同时指定 --report")
+    if args.strict_guide and args.audit_guide is None:
+        parser.error("--strict-guide 需要配合 --audit-guide 使用")
 
     qa_options = {
         "strict_newline": args.strict_newline,
@@ -1254,6 +1257,7 @@ def main() -> int:
         return 1
 
     pack_reports: list[dict[str, Any]] = []
+    all_packs: list[dict[str, Any]] = []
     loaded_packs: list[dict[str, Any]] = []
     merged_trans: dict[str, str] = {}
     missing_packs: list[str] = []
@@ -1262,6 +1266,7 @@ def main() -> int:
 
     for pf in pack_files:
         pack = json.loads(pf.read_text(encoding="utf-8-sig"))
+        all_packs.append(pack)
         pack_id = str(pack.get("pack_id") or pf.stem)
         tf = find_trans_file(args.trans_dir, pack_id)
         if tf is None:
@@ -1314,15 +1319,35 @@ def main() -> int:
             if uid in trans_map:
                 merged_trans[uid] = trans_map[uid]
 
+    guide_audit: dict[str, Any] | None = None
+    if args.audit_guide is not None:
+        guide_audit = audit_guide_integrity(args.audit_guide, all_packs, args.samples_meta)
+
     fail_packs = [r for r in pack_reports if r["gate"] != "PASS"]
     total_errors = sum(r["error_count"] for r in pack_reports)
     total_warnings = sum(r["warning_count"] for r in pack_reports)
-    overall = "PASS" if (not fail_packs and (args.allow_partial or not missing_packs)) else "FAIL"
+    qa_pass = not fail_packs and (args.allow_partial or not missing_packs)
+    guide_failed = guide_audit is not None and not guide_audit["ok"]
+    partial_export_blocked = bool(args.export_pz and missing_packs)
+
+    export_blocked_reasons: list[str] = []
+    if args.export_pz:
+        if not qa_pass:
+            export_blocked_reasons.append("存在 QA FAIL 包")
+        if guide_failed:
+            export_blocked_reasons.append("指南盲测审计未通过（guide_audit.ok=false）")
+        if partial_export_blocked:
+            export_blocked_reasons.append(f"局部检查缺少 {len(missing_packs)} 个译文包，禁止导出残缺初稿")
+
+    overall = "FAIL" if (not qa_pass or export_blocked_reasons or (guide_failed and args.strict_guide)) else "PASS"
 
     exported_files: list[dict[str, Any]] = []
     if args.export_pz:
-        if overall != "PASS":
-            print("警告：存在 QA FAIL 包，已拒绝导出 ParaTranz 文件。请先修复所有硬错误。", file=sys.stderr)
+        if export_blocked_reasons:
+            print(
+                "警告：已拒绝导出 ParaTranz 文件（" + "；".join(export_blocked_reasons) + "）。请先修复后再导出。",
+                file=sys.stderr,
+            )
         else:
             exported_files = export_paratranz_files(loaded_packs, merged_trans, args.export_pz, args.export_stage)
 
@@ -1330,11 +1355,8 @@ def main() -> int:
         **qa_options,
         "allow_partial": args.allow_partial,
         "propagate_dups": args.propagate_dups,
+        "strict_guide": args.strict_guide,
     }
-
-    guide_audit: dict[str, Any] | None = None
-    if args.audit_guide is not None:
-        guide_audit = audit_guide_integrity(args.audit_guide, loaded_packs, args.samples_meta)
 
     comparison: dict[str, Any] | None = None
     if args.compare_baseline or args.render_diff is not None:
@@ -1364,6 +1386,8 @@ def main() -> int:
         summary_report["baseline_comparison"] = comparison
     if guide_audit is not None:
         summary_report["guide_audit"] = guide_audit
+    if export_blocked_reasons:
+        summary_report["export_blocked_reasons"] = export_blocked_reasons
 
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(summary_report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1398,7 +1422,12 @@ def main() -> int:
             f"保留 {c['unchanged_count']} 条；其中无原译 QA 告警的修改 {c['modified_without_baseline_qa_issue']} 条"
         )
     if guide_audit is not None:
-        status = "PASS" if guide_audit["ok"] else f"WARN ({len(guide_audit['findings'])} 项)"
+        if guide_audit["ok"]:
+            status = "PASS"
+        elif args.export_pz is not None or args.strict_guide:
+            status = f"FAIL ({len(guide_audit['findings'])} 项)"
+        else:
+            status = f"WARN ({len(guide_audit['findings'])} 项)"
         print(f"  指南盲测审计：{status}")
         for fd in guide_audit["findings"]:
             print(f"    - [{fd['code']}] {fd['detail']}")

@@ -2516,6 +2516,178 @@ class TestMtV18Quality(unittest.TestCase):
         self.assertTrue(all(f["severity"] == "low" for f in wv_hits))
         self.assertEqual(wv_data["options"]["worldview"], "non-cn")
 
+    def test_qa_export_blocks_tampered_guide_and_partial_run(self):
+        rows = [
+            {"id": 1, "file": "ch1.json", "key": "k1", "original": "Hello world.", "translation": "你好，世界。", "stage": 1},
+            {"id": 2, "file": "ch1.json", "key": "k2", "original": "Goodbye world.", "translation": "再见，世界。", "stage": 1},
+        ]
+        src = self.save("src.json", rows)
+        guide = self.root / "guide.md"
+        guide.write_text("# 指南\n原始规则。\n", encoding="utf-8")
+        orig_stat = guide.stat()
+        packs_dir = self.root / "packs"
+        self.run_cli(
+            "build_web_packs.py", "--strings", src, "--style-guide", guide,
+            "--max-items", "1", "--out-dir", packs_dir, expected=0,
+        )
+        out_dir = self.root / "out"
+        self.save("out/pack_001_out.json", {"1": "你好，世界。"})
+        self.save("out/pack_002_out.json", {"2": "再见，世界。"})
+
+        # 0. --strict-guide 漏传 --audit-guide 应由参数校验直接报错；指南干净时 --export-pz + --audit-guide 正路径通过
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", out_dir,
+            "--strict-guide", "--report", self.root / "rep_bad_cli.json", expected=2,
+        )
+        export_ok = self.root / "export_ok"
+        rep_ok = self.root / "rep_ok.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", out_dir,
+            "--audit-guide", guide, "--export-pz", export_ok, "--report", rep_ok, expected=0,
+        )
+        d_ok = self.load(rep_ok)
+        self.assertEqual(d_ok["overall_gate"], "PASS")
+        self.assertTrue(d_ok["guide_audit"]["ok"])
+        self.assertEqual(len(d_ok["exported_pz_files"]), 1)
+        self.assertTrue((export_ok / "ch1.json").is_file())
+
+        # 1. 篡改指南后：不导出时（1A）保持返回 0 + 告警；加 --strict-guide 或 --export-pz 时阻断并返回 2
+        guide.write_text("# 指南\n切包后被修改的规则。\n", encoding="utf-8")
+        rep_warn = self.root / "rep_warn.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", out_dir,
+            "--audit-guide", guide, "--report", rep_warn, expected=0,
+        )
+        d_warn = self.load(rep_warn)
+        self.assertEqual(d_warn["overall_gate"], "PASS")
+        self.assertFalse(d_warn["guide_audit"]["ok"])
+
+        rep_strict = self.root / "rep_strict.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", out_dir,
+            "--audit-guide", guide, "--strict-guide", "--report", rep_strict, expected=2,
+        )
+        self.assertEqual(self.load(rep_strict)["overall_gate"], "FAIL")
+
+        # 空 trans-dir + --allow-partial + --strict-guide 不得因 loaded_packs 为空绕过指南审计
+        empty_trans = self.root / "empty_trans"
+        empty_trans.mkdir()
+        rep_empty = self.root / "rep_empty.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", empty_trans,
+            "--allow-partial", "--audit-guide", guide, "--strict-guide", "--report", rep_empty, expected=2,
+        )
+        d_empty = self.load(rep_empty)
+        self.assertEqual(d_empty["overall_gate"], "FAIL")
+        self.assertFalse(d_empty["guide_audit"]["ok"])
+
+        export_blocked = self.root / "export_blocked"
+        rep_exp = self.root / "rep_exp.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", out_dir,
+            "--audit-guide", guide, "--export-pz", export_blocked, "--report", rep_exp, expected=2,
+        )
+        d_exp = self.load(rep_exp)
+        self.assertEqual(d_exp["overall_gate"], "FAIL")
+        self.assertEqual(d_exp["exported_pz_files"], [])
+        self.assertTrue(any("指南盲测审计" in r for r in d_exp.get("export_blocked_reasons", [])))
+        self.assertFalse(export_blocked.exists())
+
+        # 2. 恢复指南内容与 mtime 后：局部检查（缺 pack_002）不导出可通过，带 --export-pz 必须阻断导出
+        guide.write_text("# 指南\n原始规则。\n", encoding="utf-8")
+        os.utime(guide, (orig_stat.st_atime, orig_stat.st_mtime))
+        (out_dir / "pack_002_out.json").unlink()
+        rep_part = self.root / "rep_part.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", out_dir,
+            "--audit-guide", guide, "--allow-partial", "--report", rep_part, expected=0,
+        )
+        d_part = self.load(rep_part)
+        self.assertEqual(d_part["overall_gate"], "PASS")
+        self.assertTrue(d_part["guide_audit"]["ok"])
+
+        export_part = self.root / "export_part"
+        rep_part_exp = self.root / "rep_part_exp.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", out_dir,
+            "--audit-guide", guide, "--allow-partial", "--export-pz", export_part,
+            "--report", rep_part_exp, expected=2,
+        )
+        d_part_exp = self.load(rep_part_exp)
+        self.assertEqual(d_part_exp["overall_gate"], "FAIL")
+        self.assertEqual(d_part_exp["exported_pz_files"], [])
+        self.assertTrue(any("局部检查" in r for r in d_part_exp.get("export_blocked_reasons", [])))
+        self.assertFalse(export_part.exists())
+
+    def test_pack_input_breakdown_context_warnings_omit_context_and_api_dry_run_total(self):
+        html_ctx = (
+            '<div style="font-family:system-ui,sans-serif;line-height:1.7">'
+            '<strong>排版</strong><div>现译末行只剩单字，建议调整换行并附带大段重复上下文说明。'
+            + ("重复背景上下文信息。" * 30)
+            + "</div></div>"
+        )
+        rows = [
+            {"id": 1, "file": "ch1.json", "key": "k1", "original": "Hello there.", "context": html_ctx, "stage": 0},
+            {"id": 2, "file": "ch1.json", "key": "k2", "original": "Wait a moment.", "context": html_ctx, "stage": 0},
+        ]
+        src = self.save("ctx_src.json", rows)
+        packs_dir = self.root / "ctx_packs"
+        self.run_cli(
+            "build_web_packs.py", "--strings", src, "--max-items", "1", "--out-dir", packs_dir, expected=0,
+        )
+        idx = self.load(packs_dir / "index.json")
+        bd = idx["summary"]["input_breakdown"]
+        expected_orig_chars = sum(len(r["original"]) for r in rows)
+        expected_ctx_chars = sum(len(r["context"]) for r in rows)
+        self.assertEqual(bd["original_chars"], expected_orig_chars)
+        self.assertEqual(bd["context_chars"], expected_ctx_chars)
+        self.assertGreater(bd["context_to_original_ratio"], 1.5)
+        self.assertEqual(bd["html_context_items"], 2)
+        warn_codes = {w["code"] for w in idx["summary"]["warnings"]}
+        self.assertIn("W_CONTEXT_BLOAT", warn_codes)
+        self.assertIn("W_CONTEXT_HTML", warn_codes)
+        self.assertIn("font-family:system-ui", self.load(packs_dir / "pack_001.json")["prompt_gem_body"])
+
+        # 多条合包时字符统计不受 \n 拼接影响
+        packs_merged = self.root / "ctx_packs_merged"
+        self.run_cli(
+            "build_web_packs.py", "--strings", src, "--max-items", "10", "--out-dir", packs_merged, expected=0,
+        )
+        bd_merged = self.load(packs_merged / "index.json")["summary"]["input_breakdown"]
+        self.assertEqual(bd_merged["original_chars"], expected_orig_chars)
+        self.assertEqual(bd_merged["context_chars"], expected_ctx_chars)
+
+        # --omit-context 剥离 context 后，不报 W_CONTEXT_BLOAT / W_CONTEXT_HTML
+        clean_packs = self.root / "clean_packs"
+        self.run_cli(
+            "build_web_packs.py", "--strings", src, "--max-items", "1",
+            "--omit-context", "--out-dir", clean_packs, expected=0,
+        )
+        idx_clean = self.load(clean_packs / "index.json")
+        self.assertTrue(idx_clean.get("omit_context"))
+        self.assertEqual(idx_clean["summary"]["input_breakdown"]["context_chars"], 0)
+        self.assertEqual(idx_clean["summary"]["warnings"], [])
+        self.assertNotIn("font-family:system-ui", self.load(clean_packs / "pack_001.json")["prompt_gem_body"])
+
+        # run_mt_api.py --dry-run 打印跨包合计估算（含续跑跳过包精确扣减）
+        api_dry_dir = self.root / "api_dry"
+        dry = self.run_cli(
+            "run_mt_api.py", "--packs-dir", clean_packs, "--out-dir", api_dry_dir,
+            "--model", "test-model", "--dry-run", expected=0,
+        )
+        self.assertIn("dry-run total pending=2 skipped=0 estimated tokens:", dry.stdout)
+
+        api_dry_dir.mkdir(parents=True, exist_ok=True)
+        (api_dry_dir / "run_manifest.json").write_text(
+            json.dumps({"packs": {"pack_001": {"mode": "translate", "status": "passed"}}}),
+            encoding="utf-8",
+        )
+        dry_resume = self.run_cli(
+            "run_mt_api.py", "--packs-dir", clean_packs, "--out-dir", api_dry_dir,
+            "--model", "test-model", "--dry-run", expected=0,
+        )
+        self.assertIn("dry-run total pending=1 skipped=1 estimated tokens:", dry_resume.stdout)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

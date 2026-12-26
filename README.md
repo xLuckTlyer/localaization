@@ -24,7 +24,7 @@
 |---|---|---|
 | **Agent 总路由与六阶段行动卡** | [AGENTS.md](AGENTS.md) · `skills/` | 极薄入口按场景按需加载，避免把无关规则塞爆上下文；内置单项目默认与多项目升档方案 |
 | **实战引擎排雷与翻译知识库** | [knowledge/README.md](knowledge/README.md) | 沉淀 Unity、Godot 4、Ren'Py、AI 防漂移与**中文翻译润色 / 独立盲审**可执行排雷卡 |
-| **零依赖通用工具底座** | [tools/INDEX.md](tools/INDEX.md) | AI 翻译、独立二审、全库精检与纯中文剧本核真套件（`mt/` v1.8）、离线网页工作台、ParaTranz 安全读写壳（强制 `-DryRun` 预演）、零原版 Patch Kit 与构建自检、后台抓图 |
+| **零依赖通用工具底座** | [tools/INDEX.md](tools/INDEX.md) | AI 翻译与全库精检/剧本核真套件（`mt/` v1.8）、ParaTranz 安全读写壳（多人高危写确认码）、字体度量体检与校准、跨引擎试玩反馈伴侣、零原版 Patch Kit 与构建自检 |
 | **单游戏绿皮参考范例** | [recipes/README.md](recipes/README.md) | Godot 4 + Ink 与 Ren'Py 嵌入式文案/双语镜像/字体补字的完整参考脚本，供 AI 抄思路重写（严禁直接裸跑） |
 | **建档、风格与交付模板 / 样例** | `templates/` · `examples/` | 项目建档、**冷启动风格指南**、发布公告、反馈清单与补丁说明模板，及 5 分钟离线可跑通虚构样例 |
 
@@ -89,7 +89,7 @@ localaization/
 ├── LOCALIZATION_POLICY.md    # 数据、凭据与版权分发边界
 ├── skills/                   # 按场景按需加载的 5 张行动卡（含多项目升档）
 ├── knowledge/                # Unity / Godot 4 / Ren'Py / AI 防漂移与中文翻译润色知识卡
-├── tools/                    # 零依赖通用工具（mt v1.8、paratranz、release Patch Kit 与构建自检、git、capture_window）
+├── tools/                    # 零依赖通用工具（mt v1.8、paratranz、release Patch Kit、字体度量校准、试玩反馈伴侣）
 ├── recipes/                  # Godot 4 + Ink / Ren'Py 单游戏参考范例（抄思路用）
 ├── templates/                # 新项目建档、冷启动风格指南与发布说明模板
 ├── examples/                 # 5 分钟离线跑通的虚构样例
@@ -106,6 +106,8 @@ localaization/
 python .\tests\test_repo_hygiene.py
 python .\tools\mt\test_mt_tools.py
 python .\tools\mt\test_render_script.py
+python .\tools\utils\test_font_tools.py
+python .\tools\utils\playtest_companion\tests\test_playtest_companion.py
 python .\recipes\renpy-embedded-sample\test_renpy_tools.py -v
 python .\recipes\godot4-ink-sample\test_pck_tool.py
 python .\recipes\godot4-ink-sample\test_gdc_v100.py
@@ -115,15 +117,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release\tests\Test-R
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\release\tests\Test-PatchKit.ps1
 ```
 
----
-
 ## 参与贡献与开源许可
 
-欢迎通过 Issue 或 PR 补充更多引擎的实战排雷卡（Unity IL2CPP、Unreal、RPG Maker 等）、修复工具边界或改进提示流。提交前请确认通过上方离线自测，且不含任何商业游戏素材、未授权字体或真实凭据。
-
-本仓原创文档、脚本与虚构样例采用 **[MIT License](LICENSE)** 开源；第三方商业游戏、字体、插件及译文的使用与分发遵循各自授权，详见 [数据与隐私边界](LOCALIZATION_POLICY.md)。
-
----
+欢迎通过 Issue 或 PR 补充引擎排雷卡、修复边界或改进提示流；提交前请通过上方离线自测且不含商业素材或凭据。原创文档、脚本与虚构样例采用 **[MIT License](LICENSE)**，第三方素材与译文遵循各自授权（见 [数据与隐私边界](LOCALIZATION_POLICY.md)）。
 
 ## 致谢与延伸参考
 

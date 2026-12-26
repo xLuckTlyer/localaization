@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "hotkey": "Alt+Q",
+  "hotkey_scope": "foreground_game",
+  "toast_duration_ms": 1800,
+  "default_log_tail_lines": 60,
+  "max_log_bytes_per_capture": 65536,
+  "default_tool": "rect",
+  "default_color": "#FF2D2D",
+  "default_stroke_width": 3,
+  "games": [
+    {
+      "project_id": "sample-rpg",
+      "display_name": "Sample RPG",
+      "match": {
+        "exe_names": [
+          "sample_rpg_windows.exe",
+          "Sample RPG.exe"
+        ],
+        "title_contains": [
+          "Sample RPG"
+        ]
+      },
+      "feedback_root": "",
+      "log_sources": [
+        {
+          "name": "godot_log",
+          "path": "%APPDATA%/Godot/app_userdata/SampleRPG/logs/godot.log",
+          "tail_lines": 60
+        }
+      ]
+    }
+  ],
+  "_log_source_templates": {
+    "godot": {
+      "name": "godot_log",
+      "path": "%APPDATA%/Godot/app_userdata/<GameName>/logs/godot.log",
+      "tail_lines": 60
+    },
+    "unity_player": {
+      "name": "unity_player_log",
+      "path": "%USERPROFILE%/AppData/LocalLow/<CompanyName>/<ProductName>/Player.log",
+      "tail_lines": 60
+    },
+    "unity_bepinex": {
+      "name": "bepinex_log",
+      "path": "<GameInstallDir>/BepInEx/LogOutput.log",
+      "tail_lines": 60
+    },
+    "renpy": {
+      "name": "renpy_log",
+      "path": "<GameInstallDir>/log.txt",
+      "tail_lines": 60
+    }
+  }
+}

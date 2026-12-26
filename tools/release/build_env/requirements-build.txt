@@ -12,7 +12,7 @@
 #   pip install -r tools/release/build_env/requirements-build.txt
 # ==============================================================================
 
-# [engine:godot,renpy]
+# [engine:godot,renpy,unity]
 fonttools>=4.50.0,<5.0.0  # 字体子集化、补字与字形覆盖率闸门（本地实测基线 4.63.0）
 
 # [engine:godot]

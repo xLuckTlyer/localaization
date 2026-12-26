@@ -716,6 +716,68 @@ class TestRenderScriptV2(unittest.TestCase):
         self.assertEqual([r["translation"] for r in out_rows], ["第一句。", "第二句精修。", "第三句。"])
         self.assertEqual([r["uid"] for r in out_rows], [5001, 5001, None])
 
+    def test_wrapped_dict_of_dicts_paratranz_uid_roundtrip(self) -> None:
+        """包装 dict-of-dicts ParaTranz JSON 在自动识别和 --json-key entries 下均不得被译员 uid 塌缩。"""
+        wrapped = {
+            "meta": "keep",
+            "entries": {
+                "k1": {
+                    "id": 1001, "uid": 42, "stage": 1, "fileId": 100,
+                    "key": "k1", "file": {"id": 100, "name": "ch1.rpy"},
+                    "original": "First line.", "translation": "第一句。",
+                },
+                "k2": {
+                    "id": 1002, "uid": 42, "stage": 1, "fileId": 100,
+                    "key": "k2", "file": {"id": 100, "name": "ch1.rpy"},
+                    "original": "Second line.", "translation": "第二句。",
+                },
+            },
+        }
+        src = self.save("pz_wrapped_dict.json", wrapped)
+
+        for mode_label, extra_args in (("auto", ()), ("json_key", ("--json-key", "entries"))):
+            with self.subTest(mode=mode_label):
+                md = self.root / f"pz_dict_{mode_label}.md"
+                mf = self.root / f"pz_dict_{mode_label}.manifest.json"
+                self.run_cli("export", "--strings", src, *extra_args, "--out", md)
+                mf_obj = self.load(mf)
+                self.assertEqual(sorted(mf_obj["entries"].keys()), ["1001", "1002"])
+
+                patch = self.save(f"pz_dict_patch_{mode_label}.json", [
+                    {"uid": "1001", "old": "第一句。", "new": "第一句精修。"},
+                    {"uid": "1002", "old": "第二句。", "new": "第二句精修。"},
+                ])
+                out_path = self.root / f"pz_dict_out_{mode_label}.json"
+                self.run_cli(
+                    "apply", "--patch", patch, "--manifest", mf,
+                    "--target", src, *extra_args, "--out", out_path,
+                )
+                out_obj = self.load(out_path)
+                self.assertEqual(out_obj["meta"], "keep")
+                self.assertEqual(out_obj["entries"]["k1"]["id"], 1001)
+                self.assertEqual(out_obj["entries"]["k1"]["uid"], 42)
+                self.assertEqual(out_obj["entries"]["k1"]["translation"], "第一句精修。")
+                self.assertEqual(out_obj["entries"]["k2"]["id"], 1002)
+                self.assertEqual(out_obj["entries"]["k2"]["uid"], 42)
+                self.assertEqual(out_obj["entries"]["k2"]["translation"], "第二句精修。")
+
+        # 确认无内部 id/uid 字段的 dict-of-dicts 仍回退使用外层键名
+        keyed_src = self.save("keyed_dict.json", {
+            "entries": {
+                "slot_a": {"original": "Alpha", "translation": "甲"},
+                "slot_b": {"original": "Beta", "translation": "乙"},
+            }
+        })
+        md_k = self.root / "keyed.md"
+        mf_k = self.root / "keyed.manifest.json"
+        self.run_cli("export", "--strings", keyed_src, "--out", md_k)
+        ed_k = self.save("keyed_ed.md", md_k.read_text(encoding="utf-8").replace("乙", "乙精修"))
+        out_k = self.root / "keyed_out.json"
+        self.run_cli("apply", "--script", ed_k, "--manifest", mf_k, "--target", keyed_src, "--out", out_k)
+        out_k_obj = self.load(out_k)
+        self.assertEqual(out_k_obj["entries"]["slot_a"]["translation"], "甲")
+        self.assertEqual(out_k_obj["entries"]["slot_b"]["translation"], "乙精修")
+
     def test_container_keys_and_explicit_json_key_roundtrip(self) -> None:
         for container_key in ("units", "entries", "terms", "strings"):
             with self.subTest(container_key=container_key):

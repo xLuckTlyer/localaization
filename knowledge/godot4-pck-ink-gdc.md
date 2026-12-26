@@ -63,7 +63,7 @@
 
 - **适用条件**：界面依赖默认主题或系统回退，长中文段落按英文单词折行。
 - **已知死路**：本机有字形不代表包内已加载；只查源字体难发现导入错误；`AUTOWRAP_WORD(2)` 中文不折行溢出；系统字体不可再分发。
-- **造轮子做法**：选可再分发字体并附许可；将 `.ttf.import` 与 `[remap] path` 指向的 `.fontdata` 入包，在 ECFG 设 `gui/theme/custom_font` 并查局部覆盖，有原主字体→回退链时可仅替换回退 `.fontdata` 保原拉丁字体。读成包 `.fontdata` 以主字体 ∪ 回退链 cmap 比对终版可见码点。换 CJK 字体必做双检查：清右对齐尾随空格防左移出屏；`FontVariation` 负间距致中文行重叠可置零修复。正文试 `AUTOWRAP_ARBITRARY` 或 `AUTOWRAP_WORD_SMART(3)`（见 §11）。
+- **造轮子做法**：选可再分发字体并附许可；将 `.ttf.import` 与 `[remap] path` 指向的 `.fontdata` 入包，在 ECFG 设 `gui/theme/custom_font` 并查局部覆盖，有原主字体→回退链时可仅替换回退 `.fontdata` 保原拉丁字体；运行期用 `FontFile` 动态挂接字体时须保留强引用防缓存回收。读成包 `.fontdata` 以主字体 ∪ 回退链 cmap 比对终版可见码点，并配合 `audit_font_metrics.py` 核对垂直度量、字面高度比与港台居中标点。换 CJK 字体必做双检查：清右对齐尾随空格防左移出屏；`FontVariation` 负间距致中文行重叠可置零修复；无界面 `--headless` 排版探针须显式固定 `oversampling=1.0`。正文试 `AUTOWRAP_ARBITRARY` 或 `AUTOWRAP_WORD_SMART(3)`（见 §11）。
 - **通关断言**：包内字体零缺口，主题和控件实用目标字体；逐屏核对长段、右对齐、行距、标点与等宽列，回显未解锁剧情不代表已触发。
 
 ## 9. 术语改名与迭代重建
@@ -77,7 +77,7 @@
 
 - **适用条件**：大体积外置 PCK v2 或内嵌尾目录 PCK v4 单文件 EXE，需原件零改动、免参数启动与快速卸载。
 - **已知死路**：`Main::setup2()` 在脚本前即缓存译表，仅 `load_resource_pack` 不重载仍读原表；在 `override.cfg` 写 `gui/theme/custom_font` 早于挂包缺文件；覆写脚本漏配 `.gd.remap` 仍走 `.gdc`。
-- **造轮子做法**：审 `project.binary` 确认无全局主题预载且首位 autoload 可继承，同目录放三件套：`override.cfg`（保持首位）+ 继承原类的 `boot.gd` + 差分 `.pck`。在 `_init()` 挂包后落实两条硬细节：① 不在 `override.cfg` 写 `gui/theme/custom_font`，改为挂包后赋 `ThemeDB.fallback_font` 与 `ThemeDB.get_default_theme().default_font`；② 先 `TranslationServer.clear()`，再 `CACHE_MODE_REPLACE` 重载并 `add_translation()`。覆写脚本成对放 `.gd`/`.gd.remap`。无法抢占首位时降级为「流式表头替换 + 16B 对齐 EOF 追加」（备份原表头，卸载写回并 `truncate`）。
+- **造轮子做法**：审 `project.binary` 确认无全局主题预载且首位 autoload 可继承，同目录放三件套：`override.cfg`（保持首位）+ 继承原类的 `boot.gd` + 差分 `.pck`。在 `_init()` 挂包后落实三条硬细节：① 不在 `override.cfg` 写 `gui/theme/custom_font`，改为挂包后赋 `ThemeDB.fallback_font` 与 `ThemeDB.get_default_theme().default_font`；② 先 `TranslationServer.clear()`，再 `CACHE_MODE_REPLACE` 重载并 `add_translation()`；③ 启动期须防默认配置或存档读回把 `zh_CN` 覆盖回原语言的竞态。覆写脚本成对放 `.gd`/`.gd.remap`。无法抢占首位时降级为「流式表头替换 + 16B 对齐 EOF 追加」（备份原表头，卸载写回并 `truncate`）。
 - **通关断言**：原件 SHA-256 零变动、无界面启动零报错，第二顺位 autoload 即读中文与字体，删三件套无损还原（降级方案卸载逐字节还原）。
 
 ## 11. 中文折行溢出、截断变空与高亮 BBCode 嵌套撕裂

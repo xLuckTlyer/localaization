@@ -129,7 +129,7 @@ class TestRepoBuildEnvArtifacts(unittest.TestCase):
         for pkg in ("fonttools", "zstandard", "unitypy", "pillow"):
             self.assertIn(pkg, by_name)
             self.assertTrue(by_name[pkg].specifiers, f"{pkg} 应配置版本约束")
-        self.assertEqual(set(by_name["fonttools"].engines), {"godot", "renpy"})
+        self.assertEqual(set(by_name["fonttools"].engines), {"godot", "renpy", "unity"})
         self.assertEqual(set(by_name["zstandard"].engines), {"godot"})
         self.assertEqual(set(by_name["unitypy"].engines), {"unity"})
         self.assertEqual(set(by_name["pillow"].engines), {"common"})

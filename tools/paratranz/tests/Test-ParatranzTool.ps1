@@ -63,18 +63,42 @@ function Invoke-RestMethod {
         }
     }
 
-    if ($Uri -match '/projects/920001/files$') {
+    if ($Uri -ceq 'offline://example.invalid/api/projects/920001') {
+        Assert-True ($Method -ceq 'GET') 'Project metadata check must use GET.'
+        Assert-True ($Headers.Authorization -ceq 'Bearer offline-test-auth') 'Project metadata check must send bearer token.'
+        return [pscustomobject] @{ id = 920001; name = 'Solo Project'; members = 1 }
+    }
+    if ($Uri -ceq 'offline://example.invalid/api/projects/920002') {
+        Assert-True ($Method -ceq 'GET') 'Project metadata check must use GET.'
+        Assert-True ($Headers.Authorization -ceq 'Bearer offline-test-auth') 'Project metadata check must send bearer token.'
+        return [pscustomobject] @{ id = 920002; name = 'Collaborative Project'; members = 5 }
+    }
+    if ($Uri -ceq 'offline://example.invalid/api/projects/920003') {
+        Assert-True ($Method -ceq 'GET') 'Project metadata check must use GET.'
+        return [pscustomobject] @{ id = 920003; name = 'Unknown Members Project' }
+    }
+
+    if ($Uri -match '/projects/(920001|920002|920003)/files$' -and $Method -eq 'GET') {
         return @(
             [pscustomobject] @{ id = 777; name = 'probe/delete-me.json' },
             [pscustomobject] @{ id = 778; name = 'keep.json' }
         )
     }
-    if ($Uri -match '/projects/920001/files/777$' -and $Method -eq 'DELETE') {
+    if ($Uri -match '/projects/(920001|920002|920003)/files$' -and $Method -eq 'POST') {
+        return [pscustomobject] @{ message = 'File uploaded' }
+    }
+    if ($Uri -match '/projects/(920001|920002|920003)/files/777$' -and $Method -eq 'DELETE') {
         $global:ParaTranzTestDeleteRequestCount += 1
         return [pscustomobject] @{ message = 'File deleted' }
     }
-    if ($Uri -match '/projects/920001/files/778/translation$' -and $Method -eq 'POST') {
+    if ($Uri -match '/projects/(920001|920002|920003)/files/778/translation$' -and $Method -eq 'POST') {
         return [pscustomobject] @{ message = 'Translation updated'; force = $Form.force }
+    }
+    if ($Uri -match '/projects/(920001|920002|920003)/terms$' -and $Method -eq 'PUT') {
+        return [pscustomobject] @{ inserted = 2 }
+    }
+    if ($Uri -match '/projects/(920001|920002|920003)/terms/501$' -and $Method -eq 'DELETE') {
+        return [pscustomobject] @{ message = 'Term deleted' }
     }
 
     if ($Uri -match '/projects/930001/terms\?') {
@@ -420,6 +444,98 @@ try {
     $deleteTermDryRun = & $tool -Action DeleteTerm -ProjectId 930001 -TermId 501 -DryRun -Force -BaseUrl 'offline://example.invalid/api'
     Assert-True ($deleteTermDryRun.method -eq 'DELETE') 'DeleteTerm dry-run should report DELETE.'
     Assert-True ($deleteTermDryRun.termId -eq 501) 'DeleteTerm dry-run should preserve the term ID.'
+
+    # --- High-risk write ConfirmHash 2A/2B guard (collaborative members > 1 vs solo members <= 1) ---
+    Assert-True ($uploadDryRun.confirmHash -match '^[0-9a-f]{12}$') 'UploadFile dry-run must output a 12-char hex confirmHash.'
+    Assert-True ($updateTransDryRun.confirmHash -match '^[0-9a-f]{12}$') 'UpdateFileTranslation dry-run must output a 12-char hex confirmHash.'
+    Assert-True ($deleteDryRun.confirmHash -match '^[0-9a-f]{12}$') 'DeleteFile dry-run must output a 12-char hex confirmHash.'
+    Assert-True ($importTermsDryRun.confirmHash -match '^[0-9a-f]{12}$') 'ImportTerms dry-run must output a 12-char hex confirmHash.'
+    Assert-True ($deleteTermDryRun.confirmHash -match '^[0-9a-f]{12}$') 'DeleteTerm dry-run must output a 12-char hex confirmHash.'
+
+    # Solo project (920001, members=1): omitting -ConfirmHash is allowed (2B), but explicit wrong hash is rejected
+    $soloWrongHashBlocked = $false
+    try {
+        & $tool -Action DeleteTerm -ProjectId 920001 -TermId 501 -Force -ConfirmHash '000000000000' -BaseUrl 'offline://example.invalid/api' | Out-Null
+    }
+    catch {
+        $soloWrongHashBlocked = $_.Exception.Message -match 'ConfirmHash mismatch'
+    }
+    Assert-True $soloWrongHashBlocked 'Solo project must still reject an explicit mismatched -ConfirmHash.'
+    $soloDeleteTerm = & $tool -Action DeleteTerm -ProjectId 920001 -TermId 501 -Force -BaseUrl 'offline://example.invalid/api'
+    Assert-True ($soloDeleteTerm.message -eq 'Term deleted') 'Solo project (members=1) must allow omitting -ConfirmHash.'
+
+    # Collaborative project (920002, members=5): omitting -ConfirmHash must fail closed without leaking expected hash
+    $collabDeleteDry = & $tool -Action DeleteFile -ProjectId 920002 -FileId 777 -ExpectedRemotePath 'probe/delete-me.json' -DryRun -Force -BaseUrl 'offline://example.invalid/api'
+    $collabNoHashBlocked = $false
+    $collabErrLeakedHash = $false
+    try {
+        & $tool -Action DeleteFile -ProjectId 920002 -FileId 777 -ExpectedRemotePath 'probe/delete-me.json' -Force -BaseUrl 'offline://example.invalid/api' | Out-Null
+    }
+    catch {
+        $collabNoHashBlocked = $_.Exception.Message -match 'requires -ConfirmHash'
+        $collabErrLeakedHash = $_.Exception.Message -like "*$($collabDeleteDry.confirmHash)*"
+    }
+    Assert-True $collabNoHashBlocked 'Collaborative project (members > 1) must block DeleteFile when -ConfirmHash is omitted.'
+    Assert-True (-not $collabErrLeakedHash) 'Error message must never leak the expected confirmHash.'
+
+    $collabDeleteOk = & $tool -Action DeleteFile -ProjectId 920002 -FileId 777 -ExpectedRemotePath 'probe/delete-me.json' -Force -ConfirmHash $collabDeleteDry.confirmHash -BaseUrl 'offline://example.invalid/api'
+    Assert-True ($collabDeleteOk.message -eq 'File deleted') 'Collaborative DeleteFile must succeed with matching -ConfirmHash.'
+
+    # Unknown members (920003): fail closed and require -ConfirmHash
+    $unknownNoHashBlocked = $false
+    try {
+        & $tool -Action DeleteTerm -ProjectId 920003 -TermId 501 -Force -BaseUrl 'offline://example.invalid/api' | Out-Null
+    }
+    catch {
+        $unknownNoHashBlocked = $_.Exception.Message -match 'unknown member count'
+    }
+    Assert-True $unknownNoHashBlocked 'Project with missing members count must fail closed and require -ConfirmHash.'
+
+    if ($PSVersionTable.PSVersion.Major -ge 6) {
+        $collabFile = Join-Path $testRoot 'collab_upload.json'
+        Set-Content -LiteralPath $collabFile -Value '{"k":"v1"}' -Encoding UTF8
+        $collabUploadDry = & $tool -Action UploadFile -ProjectId 920002 -FilePath $collabFile -RemotePath 'tests' -DryRun -Force -BaseUrl 'offline://example.invalid/api'
+        $collabUploadNoHash = $false
+        try {
+            & $tool -Action UploadFile -ProjectId 920002 -FilePath $collabFile -RemotePath 'tests' -Force -BaseUrl 'offline://example.invalid/api' | Out-Null
+        }
+        catch {
+            $collabUploadNoHash = $_.Exception.Message -match 'requires -ConfirmHash'
+        }
+        Assert-True $collabUploadNoHash 'Collaborative UploadFile must block when -ConfirmHash is omitted.'
+
+        # Mutating file content after -DryRun must invalidate confirmHash
+        Set-Content -LiteralPath $collabFile -Value '{"k":"v2-changed"}' -Encoding UTF8
+        $mutatedFileBlocked = $false
+        try {
+            & $tool -Action UploadFile -ProjectId 920002 -FilePath $collabFile -RemotePath 'tests' -Force -ConfirmHash $collabUploadDry.confirmHash -BaseUrl 'offline://example.invalid/api' | Out-Null
+        }
+        catch {
+            $mutatedFileBlocked = $_.Exception.Message -match 'ConfirmHash mismatch'
+        }
+        Assert-True $mutatedFileBlocked 'UploadFile must reject stale -ConfirmHash when local file content changed after -DryRun.'
+
+        $collabUploadDry2 = & $tool -Action UploadFile -ProjectId 920002 -FilePath $collabFile -RemotePath 'tests' -DryRun -Force -BaseUrl 'offline://example.invalid/api'
+        $collabUploadOk = & $tool -Action UploadFile -ProjectId 920002 -FilePath $collabFile -RemotePath 'tests' -Force -ConfirmHash $collabUploadDry2.confirmHash -BaseUrl 'offline://example.invalid/api'
+        Assert-True ($collabUploadOk.message -eq 'File uploaded') 'Collaborative UploadFile must succeed with fresh matching -ConfirmHash.'
+
+        $collabTermsDry = & $tool -Action ImportTerms -ProjectId 920002 -FilePath $collabFile -DryRun -Force -BaseUrl 'offline://example.invalid/api'
+        $collabTermsOk = & $tool -Action ImportTerms -ProjectId 920002 -FilePath $collabFile -Force -ConfirmHash ("  $($collabTermsDry.confirmHash.ToUpperInvariant())  ") -BaseUrl 'offline://example.invalid/api'
+        Assert-True ($collabTermsOk.inserted -eq 2) 'Collaborative ImportTerms must succeed with case/whitespace-normalized -ConfirmHash.'
+
+        $collabTransDry = & $tool -Action UpdateFileTranslation -ProjectId 920002 -FileId 778 -ExpectedRemotePath 'keep.json' -FilePath $collabFile -DryRun -Force -BaseUrl 'offline://example.invalid/api'
+        $collabTransForceMismatch = $false
+        try {
+            & $tool -Action UpdateFileTranslation -ProjectId 920002 -FileId 778 -ExpectedRemotePath 'keep.json' -FilePath $collabFile -ForceOverwrite -Force -ConfirmHash $collabTransDry.confirmHash -BaseUrl 'offline://example.invalid/api' | Out-Null
+        }
+        catch {
+            $collabTransForceMismatch = $_.Exception.Message -match 'ConfirmHash mismatch'
+        }
+        Assert-True $collabTransForceMismatch 'Changing -ForceOverwrite after -DryRun must invalidate UpdateFileTranslation -ConfirmHash.'
+        $collabTransForceDry = & $tool -Action UpdateFileTranslation -ProjectId 920002 -FileId 778 -ExpectedRemotePath 'keep.json' -FilePath $collabFile -ForceOverwrite -DryRun -Force -BaseUrl 'offline://example.invalid/api'
+        $collabTransOk = & $tool -Action UpdateFileTranslation -ProjectId 920002 -FileId 778 -ExpectedRemotePath 'keep.json' -FilePath $collabFile -ForceOverwrite -Force -ConfirmHash $collabTransForceDry.confirmHash -BaseUrl 'offline://example.invalid/api'
+        Assert-True ($collabTransOk.message -eq 'Translation updated' -and $collabTransOk.force -eq 'true') 'Collaborative UpdateFileTranslation -ForceOverwrite must succeed with matching -ConfirmHash.'
+    }
 
     $uploadImageDryRun = & $tool -Action UploadImage -FilePath $inputFile -DryRun -Force -BaseUrl 'offline://example.invalid/api'
     Assert-True ($uploadImageDryRun.uri -match '/images$') 'UploadImage should target the shared image host without a project ID.'

@@ -1,6 +1,7 @@
-﻿<#
+<#
 .SYNOPSIS
 Shared ParaTranz API read/write client for the localization workspace.
+
 #>
 param(
     [Parameter(Mandatory = $true)]
@@ -48,6 +49,7 @@ param(
     [switch] $DryRun,
     [switch] $Force,
     [switch] $ForceOverwrite,
+    [string] $ConfirmHash,
     [string] $BaseUrl = 'https://paratranz.cn/api'
 )
 
@@ -164,6 +166,52 @@ function Invoke-JsonGet {
         if ($token) { $params.Headers = Get-AuthHeaders -Token $token }
     }
     return Invoke-RestMethod @params
+}
+
+function Get-WriteConfirmHash {
+    param(
+        [Parameter(Mandatory = $true)] [string] $ActionName,
+        [Parameter(Mandatory = $true)] [int] $TargetProjectId,
+        [string] $TargetKey = '',
+        [string] $TargetFilePath = ''
+    )
+    $fileSha = ''
+    if ($TargetFilePath) {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $stream = [System.IO.File]::OpenRead($TargetFilePath)
+            try { $fileSha = -join ($sha.ComputeHash($stream) | ForEach-Object { $_.ToString('x2') }) }
+            finally { $stream.Dispose() }
+        }
+        finally { $sha.Dispose() }
+    }
+    $sha2 = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes("v1|$ActionName|$TargetProjectId|$TargetKey|$fileSha")
+        return (-join ($sha2.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })).Substring(0, 12)
+    }
+    finally { $sha2.Dispose() }
+}
+
+function Assert-WriteConfirmGuard {
+    param(
+        [Parameter(Mandatory = $true)] [string] $ActionName,
+        [Parameter(Mandatory = $true)] [int] $TargetProjectId,
+        [Parameter(Mandatory = $true)] [string] $ExpectedHash
+    )
+    $provided = if ($ConfirmHash) { $ConfirmHash.Trim().ToLowerInvariant() } else { '' }
+    if ($provided) {
+        if ($provided -cne $ExpectedHash) {
+            throw "$ActionName -ConfirmHash mismatch (target or file changed since -DryRun). Re-run with -DryRun -Force and use the updated confirmHash."
+        }
+        return
+    }
+    $projectMeta = Invoke-JsonGet -Auth -Path "projects/$TargetProjectId"
+    $memberCount = Get-OptionalIntegerProperty -Response $projectMeta -Names @('members')
+    if ($null -eq $memberCount -or $memberCount -gt 1) {
+        $desc = if ($null -eq $memberCount) { 'unknown member count' } else { "$memberCount members" }
+        throw "$ActionName on collaborative project $TargetProjectId ($desc) requires -ConfirmHash from a matching -DryRun -Force run. Solo projects (members <= 1) may omit -ConfirmHash."
+    }
 }
 
 if ($Action -notin @('CreateProject', 'UploadImage') -and $ProjectId -le 0) {
@@ -319,6 +367,7 @@ switch ($Action) {
 
         $form = @{ file = $file }
         if ($remoteDirectory) { $form.path = $remoteDirectory }
+        $expectedConfirmHash = Get-WriteConfirmHash -ActionName 'UploadFile' -TargetProjectId $ProjectId -TargetKey $effectiveRemotePath -TargetFilePath $file.FullName
 
         if ($DryRun) {
             [pscustomobject]@{
@@ -329,6 +378,8 @@ switch ($Action) {
                 remotePath = $remoteDirectory
                 remoteDirectory = $remoteDirectory
                 effectiveRemotePath = $effectiveRemotePath
+                confirmHash = $expectedConfirmHash
+                confirmPolicy = 'Required on collaborative projects (members > 1); optional on solo projects (members <= 1).'
                 existingPathBehavior = 'Verified 2026-07-13: POST to an existing final path returns File exists; it does not append, merge, or overwrite.'
                 runtimeRequirement = 'Real UploadFile execution requires PowerShell 7+ (pwsh).'
                 note = 'Dry run only; no request sent.'
@@ -339,6 +390,7 @@ switch ($Action) {
         if ($PSVersionTable.PSVersion.Major -lt 6) {
             throw 'Real UploadFile execution requires PowerShell 7+ because Invoke-RestMethod -Form is unavailable in Windows PowerShell 5.1. Re-run the reviewed command with pwsh.'
         }
+        Assert-WriteConfirmGuard -ActionName 'UploadFile' -TargetProjectId $ProjectId -ExpectedHash $expectedConfirmHash
 
         Invoke-RestMethod -Method 'POST' -Headers (Get-AuthHeaders) -Uri $uri -Form $form
     }
@@ -358,6 +410,7 @@ switch ($Action) {
         $expectedPath = $ExpectedRemotePath.Replace('\', '/').Trim('/')
         $uri = Join-ApiUrl -Path "projects/$ProjectId/files/$FileId/translation"
         $forceValue = if ($ForceOverwrite) { 'true' } else { 'false' }
+        $expectedConfirmHash = Get-WriteConfirmHash -ActionName 'UpdateFileTranslation' -TargetProjectId $ProjectId -TargetKey "$FileId|$expectedPath|$forceValue" -TargetFilePath $file.FullName
 
         if ($DryRun) {
             [pscustomobject]@{
@@ -371,6 +424,8 @@ switch ($Action) {
                 size = $file.Length
                 forceOverwrite = [bool] $ForceOverwrite
                 formForce = $forceValue
+                confirmHash = $expectedConfirmHash
+                confirmPolicy = 'Required on collaborative projects (members > 1); optional on solo projects (members <= 1).'
                 preflight = 'Real execution reads the current file list and requires exactly one matching file ID whose name equals ExpectedRemotePath.'
                 runtimeRequirement = 'Real UpdateFileTranslation execution requires PowerShell 7+ (pwsh).'
                 note = 'Dry run only; no request sent.'
@@ -381,6 +436,7 @@ switch ($Action) {
         if ($PSVersionTable.PSVersion.Major -lt 6) {
             throw 'Real UpdateFileTranslation execution requires PowerShell 7+ because Invoke-RestMethod -Form is unavailable in Windows PowerShell 5.1. Re-run the reviewed command with pwsh.'
         }
+        Assert-WriteConfirmGuard -ActionName 'UpdateFileTranslation' -TargetProjectId $ProjectId -ExpectedHash $expectedConfirmHash
 
         $filesResponse = Invoke-JsonGet -Auth -Path "projects/$ProjectId/files"
         $files = @(Get-StringsItems -Response $filesResponse)
@@ -411,6 +467,7 @@ switch ($Action) {
 
         $expectedPath = $ExpectedRemotePath.Replace('\', '/').Trim('/')
         $uri = Join-ApiUrl -Path "projects/$ProjectId/files/$FileId"
+        $expectedConfirmHash = Get-WriteConfirmHash -ActionName 'DeleteFile' -TargetProjectId $ProjectId -TargetKey "$FileId|$expectedPath"
 
         if ($DryRun) {
             [pscustomobject]@{
@@ -420,11 +477,14 @@ switch ($Action) {
                 projectId = $ProjectId
                 fileId = $FileId
                 expectedRemotePath = $expectedPath
+                confirmHash = $expectedConfirmHash
+                confirmPolicy = 'Required on collaborative projects (members > 1); optional on solo projects (members <= 1).'
                 preflight = 'Real execution reads the current file list and requires exactly one matching file ID whose name equals ExpectedRemotePath.'
                 note = 'Dry run only; no request sent.'
             }
             break
         }
+        Assert-WriteConfirmGuard -ActionName 'DeleteFile' -TargetProjectId $ProjectId -ExpectedHash $expectedConfirmHash
 
         $filesResponse = Invoke-JsonGet -Auth -Path "projects/$ProjectId/files"
         $files = @(Get-StringsItems -Response $filesResponse)
@@ -473,7 +533,7 @@ switch ($Action) {
             break
         }
 
-        Invoke-RestMethod -Method 'PUT' -Headers (Get-AuthHeaders) -ContentType 'application/json' -Uri $uri -Body ($body | ConvertTo-Json -Depth 20)
+        Invoke-RestMethod -Method 'PUT' -Headers (Get-AuthHeaders) -ContentType 'application/json; charset=utf-8' -Uri $uri -Body ($body | ConvertTo-Json -Depth 20)
     }
 
     'UpdateProject' {
@@ -608,6 +668,7 @@ switch ($Action) {
         if ($extension -notin @('.json', '.csv')) {
             throw "ImportTerms expects a .json or .csv term file; got '$($file.Name)'. Verification note: the ParaTranz web UI also posts other extensions as text/csv."
         }
+        $expectedConfirmHash = Get-WriteConfirmHash -ActionName 'ImportTerms' -TargetProjectId $ProjectId -TargetKey "terms|$extension" -TargetFilePath $file.FullName
 
         if ($DryRun) {
             [pscustomobject]@{
@@ -617,6 +678,8 @@ switch ($Action) {
                 projectId = $ProjectId
                 filePath = (Resolve-Path -LiteralPath $FilePath).Path
                 size = $file.Length
+                confirmHash = $expectedConfirmHash
+                confirmPolicy = 'Required on collaborative projects (members > 1); optional on solo projects (members <= 1).'
                 note = 'Dry run only; no request sent. The API returns the number of inserted terms.'
             }
             break
@@ -625,6 +688,7 @@ switch ($Action) {
         if ($PSVersionTable.PSVersion.Major -lt 6) {
             throw 'Real ImportTerms execution requires PowerShell 7+ because Invoke-RestMethod -Form is unavailable in Windows PowerShell 5.1. Re-run the reviewed command with pwsh.'
         }
+        Assert-WriteConfirmGuard -ActionName 'ImportTerms' -TargetProjectId $ProjectId -ExpectedHash $expectedConfirmHash
 
         Invoke-RestMethod -Method 'PUT' -Headers (Get-AuthHeaders) -Uri $uri -Form @{ file = $file }
     }
@@ -634,6 +698,7 @@ switch ($Action) {
         if (-not $Force) { throw 'DeleteTerm removes an online term. Re-run with -Force after confirming project and term ID.' }
 
         $uri = Join-ApiUrl -Path "projects/$ProjectId/terms/$TermId"
+        $expectedConfirmHash = Get-WriteConfirmHash -ActionName 'DeleteTerm' -TargetProjectId $ProjectId -TargetKey "term|$TermId"
 
         if ($DryRun) {
             [pscustomobject]@{
@@ -642,10 +707,13 @@ switch ($Action) {
                 uri = $uri
                 projectId = $ProjectId
                 termId = $TermId
+                confirmHash = $expectedConfirmHash
+                confirmPolicy = 'Required on collaborative projects (members > 1); optional on solo projects (members <= 1).'
                 note = 'Dry run only; no request sent.'
             }
             break
         }
+        Assert-WriteConfirmGuard -ActionName 'DeleteTerm' -TargetProjectId $ProjectId -ExpectedHash $expectedConfirmHash
 
         Invoke-RestMethod -Method 'DELETE' -Headers (Get-AuthHeaders) -Uri $uri
     }

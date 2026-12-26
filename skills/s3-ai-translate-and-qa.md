@@ -32,7 +32,7 @@
 
 ### B：锁定后按语境切包
 
-- `build_web_packs.py` 用 `--style-guide` 固定指南，用 `--announcements` 置顶公告，分别记录 SHA-256。用 `--extra-terms`、`--voices` 按批补入命中的定译与角色卡；官方词及其别名优先。A 档专名遵守定译，B 档通用词按语境选用。
+- `build_web_packs.py` 用 `--style-guide` 固定指南，用 `--announcements` 置顶公告，分别记录 SHA-256。用 `--extra-terms`、`--voices` 按批补入命中的定译与角色卡；官方词及其别名优先。A 档专名遵守定译，B 档通用词按语境选用。**核心术语防直译红线**：世界观专名、机构与爵位严禁照二手英译字面硬锁入硬术语表，须经原语溯源、语境定位与中文读者直觉盲检三关再定译。切包时若报 `W_CONTEXT_BLOAT`/`W_CONTEXT_HTML`，先核查是否误带入 HTML 排版或重复前后文（可用 `--omit-context` 重切）。
 - 初译用 `--mode translate`；试校用 `--mode review` 保留现译作基线，准确自然的句子原样保留。明确 `--target-stages`，保留 `key` 和完整事件，可按 `--key-filter` 定点选择。每包约 20–40 条、1,800–3,500 英文词；过长按场景拆。
 - 选 50–100 条覆盖长叙事、短对白、UI 和复杂标记。仅在同文同义时用 `--dedup` 标记跨包 `dup_of`，仍要每个 UID 都有回复。要滚动收集新词时加 `--enable-discovery`。
 
@@ -50,7 +50,7 @@
 
 1. `qa_check.py` 全包检查。已确认复用的批次加 `--propagate-dups`，先按主条统一重复译文，再校验、对照和导出。主译缺失须补齐；不能用局部检查放行。
 2. 试校用 `--strict-newline --compare-baseline --render-diff` 让原译和试校稿使用相同选项。加 `--audit-guide` 与 `--samples-meta` 查指南封签、时间和样本外引用。初译无基线时只做全包检查和指南审计。
-3. **两项都要通过**：新稿 `overall_gate=PASS` 且 `guide_audit.ok=true`。漏项、多项、空译、标记次数不同、严格换行不符必须清零。复核数字、残英文、斜杠、强调、直引号和术语警告。审计告警可能不改变退出码。
+3. **两项都要通过**：新稿 `overall_gate=PASS` 且 `guide_audit.ok=true`。漏项、多项、空译、标记次数不同、严格换行不符必须清零。复核数字、残英文、斜杠、强调、直引号和术语警告。纯查报告时指南告警默认不改退出码（加 `--strict-guide` 可判失败）；启用 `--export-pz` 时，若存在指南审计失败或 `--allow-partial` 缺包均会自动拒绝导出并返回退出码 2。
 4. **写审分离二审与人工盲审**：不要在刚产出译文的同一长会话里自审。小批试点另开干净上下文或独立子代理，按[中文翻译与润色知识卡](../knowledge/translation-craft-and-polish.md)的盲审清单逐条核对物主、动作方向、否定、双关、去翻译腔、语气、拼句与截断；大批二审另建独立目录，以 `build_web_packs.py --mode audit`（配合 `--drafts-dir`）+ `run_mt_api.py` + `qa_check.py --audit-dir` 走独立二审通道。主校复核并分开记录必改（`must_fix`）与可选润色（`polish`）。实质修改率＝需改实词或句意的条数÷盲审总条数；目标 ≤10%，超过 10% 至 20% 需确认校对成本，超过 20% 停止扩量，分类纠错后换新样本复测。
 5. 用每万英文词的实测输入和输出 Token 分别乘剩余万词数，另留 1.2–1.5 倍重试系数。无已核实单价只报用量。质量与预算均过关才扩量，正式批次仍按同一规则全检。
 6. **全库精检与纯中文剧本精修（可选）**：过硬门禁后，跑 `style_lint.py` 筛角色禁词、译腔、错字与跨片专名漂移；再 `render_script.py export` 导 `clean` 剧本顺读出稀疏补丁，经 `enrich-patch` 挂多语原稿与上下文独立双语/原生语核真，最后 `apply --patch` 安全回写（严禁未核真直接回写盲读候选）。

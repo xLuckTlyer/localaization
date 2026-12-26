@@ -67,7 +67,13 @@ try {
 
     if (-not $SkipValidation) {
         $validator = Join-Path $ScriptDir "Test-ReleasePackage.ps1"
-        & $validator -PackagePath $tempOut -AllowedRoots $AllowedRoots
+        $validatorParams = @{
+            PackagePath  = $tempOut
+            PackageMode  = "Overlay"
+            AllowedRoots = $AllowedRoots
+        }
+        $global:LASTEXITCODE = 0
+        & $validator @validatorParams
         if ($LASTEXITCODE -ne 0) {
             throw "Release package validation failed; no final package was published: $finalOut"
         }

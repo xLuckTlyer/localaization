@@ -11,7 +11,10 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Iterator
 
-import build_web_packs as packs
+if __package__:
+    from . import build_web_packs as packs
+else:
+    import build_web_packs as packs
 
 
 Row = dict[str, Any]

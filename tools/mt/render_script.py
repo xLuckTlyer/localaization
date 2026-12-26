@@ -1604,8 +1604,8 @@ def _read_target_file(target_file: Path, json_key: str | None = None) -> tuple[d
             return current, refs, data, f"wrapped:{json_key}"
         if isinstance(container, dict):
             if all(isinstance(v, dict) for v in container.values()):
-                for raw_k, row in container.items():
-                    uid = str(row.get("uid") if row.get("uid") is not None else (row.get("id") if row.get("id") is not None else raw_k))
+                for idx, (raw_k, row) in enumerate(container.items(), 1):
+                    uid = _row_uid(row, idx) if (row.get("uid") is not None or row.get("id") is not None) else str(raw_k)
                     field = _row_translation_field(row)
                     current[uid] = _normalize_newlines("" if row.get(field) is None else str(row.get(field)))
                     refs[uid] = (row, field)
@@ -1648,8 +1648,8 @@ def _read_target_file(target_file: Path, json_key: str | None = None) -> tuple[d
         for key in ("entries", "units", "strings", "terms"):
             container = data.get(key)
             if isinstance(container, dict) and container and all(isinstance(v, dict) for v in container.values()):
-                for raw_k, row in container.items():
-                    uid = str(row.get("uid") if row.get("uid") is not None else (row.get("id") if row.get("id") is not None else raw_k))
+                for idx, (raw_k, row) in enumerate(container.items(), 1):
+                    uid = _row_uid(row, idx) if (row.get("uid") is not None or row.get("id") is not None) else str(raw_k)
                     field = _row_translation_field(row)
                     current[uid] = _normalize_newlines("" if row.get(field) is None else str(row.get(field)))
                     refs[uid] = (row, field)

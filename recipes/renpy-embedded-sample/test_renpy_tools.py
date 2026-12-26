@@ -18,7 +18,66 @@ SCAN = "rpy_embedded_scan.py"
 PATCH = "rpy_source_patcher.py"
 GATE = "rpy_patch_gate.py"
 BILINGUAL = "build_bilingual_tl.py"
+FONT_GATE = "font_coverage_gate.py"
+FONT_SUPPLEMENT = "font_supplement.py"
 SAFE, RISK, SKIP = "SAFE_DISPLAY", "RISK_LOGIC_KEY", "SKIP_CODE"
+
+try:
+    from fontTools.fontBuilder import FontBuilder
+    from fontTools.pens.ttGlyphPen import TTGlyphPen
+    HAS_FONTTOOLS = True
+except ImportError:
+    HAS_FONTTOOLS = False
+
+
+def _build_minimal_ttf(out_path: Path, chars: str, *, upm: int = 1000) -> Path:
+    """用 fontTools.fontBuilder 在临时目录合成最小合法 TTF（零外部字体依赖）。"""
+    def _rect(x0: int, y0: int, x1: int, y1: int):
+        pen = TTGlyphPen(None)
+        pen.moveTo((x0, y0))
+        pen.lineTo((x0, y1))
+        pen.lineTo((x1, y1))
+        pen.lineTo((x1, y0))
+        pen.closePath()
+        return pen.glyph()
+
+    glyph_order = [".notdef"]
+    cmap: dict[int, str] = {}
+    glyphs = {".notdef": _rect(50, 0, 450, 700)}
+    metrics = {".notdef": (500, 50)}
+    for ch in dict.fromkeys(chars):
+        cp = ord(ch)
+        name = f"uni{cp:04X}" if cp <= 0xFFFF else f"u{cp:05X}"
+        glyph_order.append(name)
+        cmap[cp] = name
+        glyphs[name] = _rect(100, -80, 900, 820)
+        metrics[name] = (upm, 100)
+
+    fb = FontBuilder(upm, isTTF=True)
+    fb.setupGlyphOrder(glyph_order)
+    fb.setupCharacterMap(cmap)
+    fb.setupGlyf(glyphs)
+    fb.setupHorizontalMetrics(metrics)
+    fb.setupHorizontalHeader(ascent=880, descent=-120, lineGap=0)
+    fb.setupNameTable({
+        "familyName": "RenPySynth",
+        "styleName": "Regular",
+        "fullName": "RenPySynth Regular",
+        "psName": "RenPySynth-Regular",
+    })
+    fb.setupOS2(
+        version=4,
+        usWeightClass=400,
+        sTypoAscender=880,
+        sTypoDescender=-120,
+        sTypoLineGap=0,
+        usWinAscent=880,
+        usWinDescent=120,
+    )
+    fb.setupPost()
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    fb.save(str(out_path))
+    return out_path
 
 
 def put(path, text):
@@ -588,7 +647,7 @@ class BuildBilingualExtraStrings(unittest.TestCase):
         self.assertEqual(result.returncode, exit_code, f"{result.args}\n{result.stdout}\n{result.stderr}")
         return load(self.out / "selfcheck.json"), result.stdout
 
-    def assert_merged_gate_clean(self, extra_name="00_extra_lang.rpy"):
+    def assert_merged_gate_clean(self, extra_name="00_zh_default_language.rpy"):
         merged = self.root / "merged_stage" / "game"
         put(merged / extra_name, (self.stage_game / extra_name).read_text(encoding="utf-8"))
         out_tree = self.out / "tree" / "tl" / "bilingual"
@@ -614,23 +673,23 @@ class BuildBilingualExtraStrings(unittest.TestCase):
             "translate chinese strings:\n"
             '    old "Language:"\n'
             '    new "语言："\n\n'
-            '    old "Standard"\n'
-            '    new "标准"\n\n'
+            '    old "Basic"\n'
+            '    new "基础"\n\n'
             '    old "Say \\"Hi\\""\n'
             '    new "打招呼"\n\n'
             "translate bilingual strings:\n"
             '    old "Language:"\n'
             '    new "语言："\n\n'
-            '    old "Standard"\n'
-            '    new "标准"\n\n'
+            '    old "Basic"\n'
+            '    new "基础"\n\n'
             "    old 'Say \"Hi\"'\n"
             '    new "打招呼"\n'
         )
-        put(self.stage_game / "00_extra_lang.rpy", src)
+        put(self.stage_game / "00_zh_default_language.rpy", src)
         # 若 --out 已有上次残留的同名文件，也应一并清理，避免遗留重键
-        stale = put(self.out / "tree/tl/bilingual/00_extra_lang.rpy", "translate bilingual strings:\n")
+        stale = put(self.out / "tree/tl/bilingual/00_zh_default_language.rpy", "translate bilingual strings:\n")
 
-        selfcheck, stdout = self.run_bilingual("--extra-strings", "00_extra_lang.rpy")
+        selfcheck, stdout = self.run_bilingual("--extra-strings", "00_zh_default_language.rpy")
         self.assertTrue(selfcheck["assertions"]["ok"], selfcheck["assertions"])
         self.assertEqual(selfcheck["assertions"]["entries_mismatch"], [])
         self.assertEqual(selfcheck["files"]["extra_strings_rpy"], 0)
@@ -639,8 +698,8 @@ class BuildBilingualExtraStrings(unittest.TestCase):
         self.assertEqual(
             selfcheck["extra_strings"],
             [{
-                "src": "00_extra_lang.rpy",
-                "out": "00_extra_lang.rpy",
+                "src": "00_zh_default_language.rpy",
+                "out": "00_zh_default_language.rpy",
                 "entries": 0,
                 "appended": 0,
                 "skipped_existing_target": 3,
@@ -657,41 +716,41 @@ class BuildBilingualExtraStrings(unittest.TestCase):
             "translate chinese strings:\n"
             '    old "Language:"\n'
             '    new "语言："\n\n'
-            '    old "Standard"\n'
-            '    new "标准"\n\n'
-            '    old "Compact"\n'
-            '    new "紧凑"\n\n'
+            '    old "Basic"\n'
+            '    new "基础"\n\n'
+            '    old "Pixel"\n'
+            '    new "像素"\n\n'
             "translate bilingual strings:\n"
             '    old "Language:"\n'
             '    new "语言："\n\n'
-            '    old "Standard"\n'
-            '    new "标准"\n'
+            '    old "Basic"\n'
+            '    new "基础"\n'
         )
-        put(self.stage_game / "00_extra_lang.rpy", src)
+        put(self.stage_game / "00_zh_default_language.rpy", src)
 
-        selfcheck, _stdout = self.run_bilingual("--extra-strings", "00_extra_lang.rpy")
+        selfcheck, _stdout = self.run_bilingual("--extra-strings", "00_zh_default_language.rpy")
         self.assertTrue(selfcheck["assertions"]["ok"], selfcheck["assertions"])
         self.assertEqual(selfcheck["assertions"]["entries_mismatch"], [])
         self.assertEqual(selfcheck["files"]["extra_strings_rpy"], 1)
         self.assertEqual(
             selfcheck["extra_strings"],
             [{
-                "src": "00_extra_lang.rpy",
-                "out": "00_extra_lang.rpy",
+                "src": "00_zh_default_language.rpy",
+                "out": "00_zh_default_language.rpy",
                 "entries": 1,
                 "appended": 1,
                 "skipped_existing_target": 2,
                 "written": True,
             }],
         )
-        out_file = self.out / "tree/tl/bilingual/00_extra_lang.rpy"
+        out_file = self.out / "tree/tl/bilingual/00_zh_default_language.rpy"
         self.assertTrue(out_file.is_file())
         text = out_file.read_text(encoding="utf-8")
         self.assertIn("translate bilingual strings:", text)
-        self.assertIn('old "Compact"', text)
-        self.assertIn(r'new "紧凑\n{size=-6}{color=#9c8f81}Compact{/color}{/size}"', text)
+        self.assertIn('old "Pixel"', text)
+        self.assertIn(r'new "像素\n{size=-6}{color=#9c8f81}Pixel{/color}{/size}"', text)
         self.assertNotIn('old "Language:"', text)
-        self.assertNotIn('old "Standard"', text)
+        self.assertNotIn('old "Basic"', text)
         self.assertNotIn("init python:", text)
         self.assert_merged_gate_clean()
 
@@ -702,40 +761,198 @@ class BuildBilingualExtraStrings(unittest.TestCase):
             "translate chinese strings:\n"
             '    old "Language:"\n'
             '    new "语言："\n\n'
-            '    old "Standard"\n'
-            '    new "标准"\n\n'
-            '    old "Compact"\n'
-            '    new "紧凑"\n'
+            '    old "Basic"\n'
+            '    new "基础"\n\n'
+            '    old "Pixel"\n'
+            '    new "像素"\n'
         )
-        put(self.stage_game / "00_extra_lang.rpy", src)
+        put(self.stage_game / "00_zh_default_language.rpy", src)
 
-        selfcheck, _stdout = self.run_bilingual("--extra-strings", "00_extra_lang.rpy")
+        selfcheck, _stdout = self.run_bilingual("--extra-strings", "00_zh_default_language.rpy")
         self.assertTrue(selfcheck["assertions"]["ok"], selfcheck["assertions"])
         self.assertEqual(selfcheck["assertions"]["entries_mismatch"], [])
         self.assertEqual(selfcheck["files"]["extra_strings_rpy"], 1)
         self.assertEqual(
             selfcheck["extra_strings"],
             [{
-                "src": "00_extra_lang.rpy",
-                "out": "00_extra_lang.rpy",
+                "src": "00_zh_default_language.rpy",
+                "out": "00_zh_default_language.rpy",
                 "entries": 3,
                 "appended": 3,
                 "skipped_existing_target": 0,
                 "written": True,
             }],
         )
-        out_file = self.out / "tree/tl/bilingual/00_extra_lang.rpy"
+        out_file = self.out / "tree/tl/bilingual/00_zh_default_language.rpy"
         first_bytes = out_file.read_bytes()
         text = first_bytes.decode("utf-8")
         self.assertNotIn("init python:", text)
-        for old, zh in (("Language:", "语言："), ("Standard", "标准"), ("Compact", "紧凑")):
+        for old, zh in (("Language:", "语言："), ("Basic", "基础"), ("Pixel", "像素")):
             self.assertIn(f'old "{old}"', text)
             self.assertIn(f'new "{zh}\\n{{size=-6}}{{color=#9c8f81}}{old}{{/color}}{{/size}}"', text)
         self.assert_merged_gate_clean()
 
         # 二次复跑逐字节一致（幂等）
-        self.run_bilingual("--extra-strings", "00_extra_lang.rpy")
+        self.run_bilingual("--extra-strings", "00_zh_default_language.rpy")
         self.assertEqual(out_file.read_bytes(), first_bytes)
+
+
+class FontToolsOfflineTests(unittest.TestCase):
+    """font_coverage_gate.py 与 font_supplement.py 的离线合成字体回归测试。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.game = self.root / "game"
+
+    def run_tool(self, script, *args, exit_code=0):
+        res = subprocess.run(
+            [sys.executable, "-B", "-X", "utf8", str(TOOLS / script), *map(str, args)],
+            cwd=self.root, capture_output=True, encoding="utf-8", timeout=30,
+        )
+        self.assertEqual(res.returncode, exit_code, f"{res.args}\n{res.stdout}\n{res.stderr}")
+        return res
+
+    @unittest.skipUnless(HAS_FONTTOOLS, "requires fontTools")
+    def test_font_coverage_gate_detects_gap_and_passes_when_covered(self):
+        put(
+            self.game / "tl/zh/dialogue.rpy",
+            strings(("Test line", "测试字体，。缺"), lang="zh"),
+        )
+        partial_ttf = _build_minimal_ttf(self.root / "partial.ttf", "测试字体，。")
+        full_ttf = _build_minimal_ttf(self.root / "full.ttf", "测试字体，。缺")
+        report_json = self.root / "gate_report.json"
+        report_md = self.root / "gate_report.md"
+
+        # 存在缺字且启用 --fail-on-gap -> 退出码 1，报告准确列出缺字
+        self.run_tool(
+            FONT_GATE,
+            "--game-root", self.game,
+            "--font", partial_ttf,
+            "--report", report_json,
+            "--md", report_md,
+            "--fail-on-gap",
+            exit_code=1,
+        )
+        rep = load(report_json)
+        self.assertEqual(rep["schema"], "font-coverage-gate/1")
+        self.assertFalse(rep["ok"])
+        self.assertEqual(rep["rpy_files"], 1)
+        self.assertEqual(rep["total_missing"], 1)
+        self.assertEqual(rep["fonts"][0]["missing_count"], 1)
+        self.assertEqual(rep["fonts"][0]["missing"], "缺")
+        self.assertTrue(report_md.is_file())
+        self.assertIn("缺", report_md.read_text(encoding="utf-8"))
+
+        # 未指定 --fail-on-gap 时返回 0，但报告仍标记 ok=False
+        self.run_tool(
+            FONT_GATE,
+            "--game-root", self.game,
+            "--font", partial_ttf,
+            "--report", report_json,
+            exit_code=0,
+        )
+        self.assertFalse(load(report_json)["ok"])
+
+        # 覆盖完整字体 + --fail-on-gap -> 退出码 0
+        self.run_tool(
+            FONT_GATE,
+            "--game-root", self.game,
+            "--font", full_ttf,
+            "--report", report_json,
+            "--fail-on-gap",
+            exit_code=0,
+        )
+        rep_ok = load(report_json)
+        self.assertTrue(rep_ok["ok"])
+        self.assertEqual(rep_ok["total_missing"], 0)
+
+        # 不存在的 --game-root -> 退出码 2
+        self.run_tool(
+            FONT_GATE,
+            "--game-root", self.root / "missing_game_dir",
+            "--font", full_ttf,
+            exit_code=2,
+        )
+
+    @unittest.skipUnless(HAS_FONTTOOLS, "requires fontTools")
+    def test_font_supplement_cli_validation_and_merge_smoke(self):
+        target_ttf = _build_minimal_ttf(self.root / "target.ttf", "测试字体，。")
+        source_ttf = _build_minimal_ttf(self.root / "source.ttf", "缺字补")
+        out_ttf = self.root / "out" / "supplemented.ttf"
+        supp_report = self.root / "out" / "supp_report.json"
+
+        # CLI 参数校验：目标字体不存在 / --chars 为空 / 来源字体不存在 -> 退出码 1
+        self.run_tool(
+            FONT_SUPPLEMENT,
+            "--target", self.root / "no_such_target.ttf",
+            "--source", source_ttf,
+            "--chars", "缺",
+            "--out", out_ttf,
+            exit_code=1,
+        )
+        self.run_tool(
+            FONT_SUPPLEMENT,
+            "--target", target_ttf,
+            "--source", source_ttf,
+            "--chars", "   ",
+            "--out", out_ttf,
+            exit_code=1,
+        )
+        self.run_tool(
+            FONT_SUPPLEMENT,
+            "--target", target_ttf,
+            "--source", self.root / "no_such_source.ttf",
+            "--chars", "缺",
+            "--out", out_ttf,
+            exit_code=1,
+        )
+
+        # 常规补字冒烟：合并缺失字“缺”，保留既有字“测”，写后自检通过
+        self.run_tool(
+            FONT_SUPPLEMENT,
+            "--target", target_ttf,
+            "--source", source_ttf,
+            "--chars", "测缺",
+            "--out", out_ttf,
+            "--report", supp_report,
+            exit_code=0,
+        )
+        self.assertTrue(out_ttf.is_file())
+        srep = load(supp_report)
+        self.assertEqual(srep["schema"], "font-supplement/1")
+        self.assertTrue(srep["checks"]["ok"], srep["checks"])
+        self.assertEqual(srep["unresolved"], "")
+        self.assertEqual(srep["results"]["测"]["status"], "present")
+        self.assertEqual(srep["results"]["缺"]["status"], "merged")
+
+        # 补字后的字体通过 font_coverage_gate --fail-on-gap 闸门
+        put(self.game / "tl/zh/dialogue.rpy", strings(("Line", "测试字体，。缺"), lang="zh"))
+        self.run_tool(
+            FONT_GATE,
+            "--game-root", self.game,
+            "--font", out_ttf,
+            "--fail-on-gap",
+            exit_code=0,
+        )
+
+        # 存在来源字体也没有的字符 -> 写后自检发现缺字返回非零（1）并报告 unresolved
+        unresolved_out = self.root / "out" / "partial_supp.ttf"
+        unresolved_rep = self.root / "out" / "unresolved_report.json"
+        self.run_tool(
+            FONT_SUPPLEMENT,
+            "--target", target_ttf,
+            "--source", source_ttf,
+            "--chars", "缺无",
+            "--out", unresolved_out,
+            "--report", unresolved_rep,
+            exit_code=1,
+        )
+        urep = load(unresolved_rep)
+        self.assertEqual(urep["unresolved"], "无")
+        self.assertFalse(urep["checks"]["ok"])
+        self.assertTrue(any("无" in err for err in urep["checks"]["errors"]))
 
 
 if __name__ == "__main__":

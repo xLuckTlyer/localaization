@@ -18,7 +18,9 @@ __pycache__/
 .pytest_cache/
 
 # Local inputs, snapshots and generated work
+local/
 local_work/
+playtest_feedback/
 work_demo/
 work_smoke/
 paratranz_export/

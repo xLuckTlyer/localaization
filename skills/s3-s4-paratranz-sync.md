@@ -32,7 +32,7 @@ $fileId = [int](Read-Host '从 files.json 选取文件 ID')
 & $tool -Action UpdateFileTranslation -ProjectId $projectId -FileId $fileId -ExpectedRemotePath 'chapters/dialog.json' -FilePath './changes.json' -DryRun -Force
 ```
 
-1. 写前按操作清单留存远端可见快照。**所有写入都必须先用 `-DryRun -Force` 预演，再取得明确人工确认。** 展示范围、最终路径、覆盖风险、清理计划和回读方法。没有确认就停在预演；`-Force` 不能替代授权。
+1. 写前按操作清单留存远端可见快照。**所有写入都必须先用 `-DryRun -Force` 预演，再取得明确人工确认。** 展示范围、最终路径、覆盖风险、清理计划和回读方法。针对 5 项高危文件/术语写操作（`UploadFile`/`UpdateFileTranslation`/`DeleteFile`/`ImportTerms`/`DeleteTerm`），预演会输出 12 位 `confirmHash`：多人协作项目（`members > 1` 或人数未知）正式执行时须传入匹配的 `-ConfirmHash` 防跳步或载荷漂移，单人自管项目可省略。没有确认就停在预演；`-Force` 不能替代授权。
 2. 确认后复查并行修改，仅对获准命令去掉 `-DryRun`。注意：`UpdateFileTranslation` 即便 `force=false` 仍会对非空译文强置 `stage=1`（既降 `stage=3` 又升显式 `"stage": 0`，与 `POST /files` 相反），保护条目须客户端主动过滤且批写前必跑单文件金丝雀；`-ForceOverwrite` 须单独确认。`UpdateString` 仅提交显式参数，已防漏传 `-Translation` 误清译（清空须显式传 `""`）。
 3. 批量任务先试写最小样本，逐页回读比对目标与未改行；通过后再存快照小批执行，异常即停。含动态钩子的运行层成品反向回流 ParaTranz 前，须先剥离钩子并反查还原中文再预演。
 

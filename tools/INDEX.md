@@ -7,14 +7,17 @@
 | 快照盘点 | [tools/mt/inspect_pz_snapshot.py](mt/inspect_pz_snapshot.py) | 统计文件、阶段、换行与引号 | Py |
 | 专名与声线 | [tools/mt/prescan_entities.py](mt/prescan_entities.py) | 筛选隐性定译和角色对白 | Py |
 | 风格抽样 | [tools/mt/extract_style_samples.py](mt/extract_style_samples.py) | 生成已校样本和盲测清单 | Py |
-| 切包 | [tools/mt/build_web_packs.py](mt/build_web_packs.py) | 按指南、术语与上下文生成翻译/试校/独立二审批次 | Py |
+| 切包 | [tools/mt/build_web_packs.py](mt/build_web_packs.py) | 按指南、术语与上下文生成翻译/试校/二审批次（含输入构成与 `context` 膨胀提醒、`--omit-context`） | Py |
 | 离线工作台 | [tools/mt/web_workbench.html](mt/web_workbench.html) | 逐包交换提示词、译文与独立二审结果 | 浏览器 |
-| 批量翻译 | [tools/mt/run_mt_api.py](mt/run_mt_api.py) | 预演或提交翻译/二审批次、维护跨批台账 | Py；执行需模型服务 |
-| 译文 QA | [tools/mt/qa_check.py](mt/qa_check.py) | 校验译文、标点、拼音/零汉字与换行，审计指南并汇总二审报告 | Py |
+| 批量翻译 | [tools/mt/run_mt_api.py](mt/run_mt_api.py) | 预演（汇总跨包总 Token）或提交翻译/二审批次、维护跨批台账 | Py；执行需模型服务 |
+| 译文 QA | [tools/mt/qa_check.py](mt/qa_check.py) | 校验译文/标点/拼音/零汉字与换行，指南审计前置并阻断违规或局部导出（可选 `--strict-guide`） | Py |
 | 全库精检 | [tools/mt/style_lint.py](mt/style_lint.py) | 全语料检查角色禁词、译腔、错字异体与跨片专名漂移 | Py |
 | 剧本审读 | [tools/mt/render_script.py](mt/render_script.py) | 导出纯中文剧本、富化多语核真补丁并按旧值守卫回写 | Py |
-| ParaTranz | [tools/paratranz/tools/Invoke-Paratranz.ps1](paratranz/tools/Invoke-Paratranz.ps1) | 读取公告与快照（兼容私密项目），预演或执行授权更新 | PS；按接口需令牌 |
-| 后台截图 | [tools/utils/capture_window.py](utils/capture_window.py) | 按标题抓取指定窗口 | Windows、Py、Pillow |
+| ParaTranz | [tools/paratranz/tools/Invoke-Paratranz.ps1](paratranz/tools/Invoke-Paratranz.ps1) | 读取公告与快照（兼容私密项目），预演吐 12 位确认码，多人高危写强制 `-ConfirmHash` | PS；按接口需令牌 |
+| 字体体检 | [tools/utils/audit_font_metrics.py](utils/audit_font_metrics.py) | 只读体检字体垂直度量、真实字形外框、港台居中标点、许可与覆盖（可出标尺图） | Py、fontTools |
+| 字体校准 | [tools/utils/calibrate_font.py](utils/calibrate_font.py) | 按需校准字面缩放、基线偏移与 `hhea`/`OS/2` 行高（不改原件、含 CFF2 守卫） | Py、fontTools |
+| 后台截图 | [tools/utils/capture_window.py](utils/capture_window.py) | 按标题/句柄抓取指定窗口客户区（含 DPI 裁切与黑帧检测） | Windows、Py、Pillow |
+| 试玩反馈伴侣 | [tools/utils/playtest_companion/README.md](utils/playtest_companion/README.md) | 跨引擎 S5 后台托盘伴侣：`Alt+Q` 定格画红框/写备注、采日志增量与 `issues.jsonl` 落盘 | Windows、Py、Pillow |
 | Patch Kit 打包 | [tools/release/New-PatchKitPackage.ps1](release/New-PatchKitPackage.ps1) | 按 spec 构建 Overlay/Sidecar/DiffInstaller 零原版补丁包 | PS |
 | Patch Kit 模板 | [tools/release/patch_kit/patch_spec.example.json](release/patch_kit/patch_spec.example.json) | 零原版补丁 spec 示例与一键安装/卸载模板套件 | PS |
 | 构建环境自检 | [tools/release/build_env/check_build_env.py](release/build_env/check_build_env.py) | 开发者端 10 秒离线核验构建依赖与本地工具哈希 | Py |

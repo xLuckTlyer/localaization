@@ -355,6 +355,11 @@ def run(args: argparse.Namespace, transport: Transport, sleep_fn: Callable[[floa
     locked: dict[str, Row] = {}
     audit_files: list[Path] = []
     failed = False
+    pending_packs = 0
+    skipped_packs = 0
+    total_est_system = 0
+    total_est_user = 0
+    total_est_output = 0
     for path in files:
         pack = packs.load_json(path)
         pid = pack.setdefault("pack_id", path.stem)
@@ -385,9 +390,18 @@ def run(args: argparse.Namespace, transport: Transport, sleep_fn: Callable[[floa
                 est_out = 16 + round(len(pack["items"]) * 0.1 * 90)
             else:
                 est_out = round(sum(packs.word_count(i["original"]) for i in pack["items"]) * 1.7 + len(pack["items"]) * 12)
+        est_sys = packs.estimate_tokens(system)
+        est_usr = packs.estimate_tokens(user)
+        if skip:
+            skipped_packs += 1
+        else:
+            pending_packs += 1
+            total_est_system += est_sys
+            total_est_user += est_usr
+            total_est_output += est_out
         print(f"{pid} {'skip (passed)' if skip else 'pending'} mode={mode} items={len(pack['items'])} "
               f"terms={len(pack.get('matched_terms', []))} voices={meta.get('voice_count', 0)} registry={hits} "
-              f"estimated tokens: system={packs.estimate_tokens(system)} user={packs.estimate_tokens(user)} output={est_out}")
+              f"estimated tokens: system={est_sys} user={est_usr} output={est_out}")
         if skip:
             continue
         if not args.execute:
@@ -406,6 +420,12 @@ def run(args: argparse.Namespace, transport: Transport, sleep_fn: Callable[[floa
         save_json(manifest_path, manifest)
         print(f"{pid} {record['status']} retries={record['retries']} http_retries={record['http_retries']} "
               f"{record.get('error', '')}".rstrip())
+    if not args.execute:
+        print(
+            f"dry-run total pending={pending_packs} skipped={skipped_packs} "
+            f"estimated tokens: system={total_est_system} user={total_est_user} "
+            f"input={total_est_system + total_est_user} output={total_est_output}"
+        )
     if args.execute and registry is not None:
         if not registry_path.exists():
             save_json(registry_path, registry)

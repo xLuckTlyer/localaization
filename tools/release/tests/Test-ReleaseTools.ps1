@@ -46,19 +46,21 @@ function Invoke-Validator {
         [string[]] $AllowedRoots = @('game')
     )
 
-    $cliArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $validator, '-PackagePath', $Path)
+    $validatorParams = @{
+        PackagePath = $Path
+    }
     if (-not [string]::IsNullOrWhiteSpace($PackageMode)) {
-        $cliArgs += @('-PackageMode', $PackageMode)
+        $validatorParams['PackageMode'] = $PackageMode
     }
     if ($PackageMode -eq '' -or $PackageMode -eq 'Overlay') {
-        $cliArgs += @('-AllowedRoots')
-        $cliArgs += $AllowedRoots
+        $validatorParams['AllowedRoots'] = $AllowedRoots
     }
 
     $prevEap = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     try {
-        $output = @(& $psExe @cliArgs 2>&1)
+        $global:LASTEXITCODE = 0
+        $output = @(& $validator @validatorParams *>&1 | Out-String -Width 4096)
         $code = $LASTEXITCODE
     }
     finally {
@@ -113,6 +115,22 @@ try {
     Assert-True ($builderExitCode -ne 0) 'Builder should fail when validation fails.'
     Assert-True (-not (Test-Path -LiteralPath $failedOut)) 'Failed builder must not publish a final zip.'
     Assert-True (-not (Test-Path -LiteralPath "$failedOut.sha256")) 'Failed builder must not publish a checksum.'
+
+    # 4b. Regression: New-ReleasePackage.ps1 with multiple -AllowedRoots @('game', 'mods') must succeed
+    $multiRootStage = Join-Path $testRoot 'multi-root-stage'
+    New-Item -ItemType Directory -Force -Path (Join-Path $multiRootStage 'game/tl/chinese') | Out-Null
+    New-Item -ItemType Directory -Force -Path (Join-Path $multiRootStage 'mods/zh_mod') | Out-Null
+    Set-Content -LiteralPath (Join-Path $multiRootStage 'PATCH_INFO.txt') -Value 'multi-root test' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $multiRootStage 'game/tl/chinese/test.rpy') -Value 'translate chinese test:' -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $multiRootStage 'mods/zh_mod/readme.txt') -Value 'mod ok' -Encoding UTF8
+    $multiRootOut = Join-Path $testRoot 'multi-root-ok.zip'
+    $global:LASTEXITCODE = 0
+    & $builder -StageDir $multiRootStage -OutFile $multiRootOut -AllowedRoots @('game', 'mods') | Out-Null
+    Assert-True ($LASTEXITCODE -eq 0) "Builder with multiple -AllowedRoots @('game', 'mods') should exit 0; got $LASTEXITCODE."
+    Assert-True (Test-Path -LiteralPath $multiRootOut -PathType Leaf) 'Builder with multiple -AllowedRoots should create the final zip.'
+    Assert-True (Test-Path -LiteralPath "$multiRootOut.sha256" -PathType Leaf) 'Builder with multiple -AllowedRoots should create the checksum file.'
+    $multiRootCheck = Invoke-Validator -Path $multiRootOut -AllowedRoots @('game', 'mods')
+    Assert-True ($multiRootCheck.exitCode -eq 0) "Multi-root package should pass validator. Output: $($multiRootCheck.output)"
 
     # --- New tests for upgraded Test-ReleasePackage.ps1 (Sidecar, DiffInstaller, BOM, hardcoded paths, manifest checks) ---
     $sampleShaA = 'a' * 64
@@ -340,6 +358,7 @@ try {
     Assert-True ($dupTargetRes.exitCode -eq 1) "Package with duplicate manifest targetRelPath must fail. Output: $($dupTargetRes.output)"
     Assert-True ($dupTargetRes.output -match 'Duplicate targetRelPath') 'Duplicate targetRelPath failure should explain the conflict.'
 
+    $global:LASTEXITCODE = 0
     Write-Host 'Release tool tests passed.'
 }
 finally {
