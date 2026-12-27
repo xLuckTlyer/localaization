@@ -58,6 +58,11 @@ if ($selected.Count -eq 0) {
 $results = New-Object System.Collections.Generic.List[object]
 $totalSw = [System.Diagnostics.Stopwatch]::StartNew()
 
+$prevPyUtf8 = $env:PYTHONUTF8
+$prevPyIoEnc = $env:PYTHONIOENCODING
+$env:PYTHONUTF8 = '1'
+$env:PYTHONIOENCODING = 'utf-8'
+
 Push-Location -LiteralPath $repoRoot
 try {
     foreach ($item in $selected) {
@@ -83,6 +88,8 @@ try {
 }
 finally {
     Pop-Location
+    if ($null -eq $prevPyUtf8) { Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue } else { $env:PYTHONUTF8 = $prevPyUtf8 }
+    if ($null -eq $prevPyIoEnc) { Remove-Item Env:PYTHONIOENCODING -ErrorAction SilentlyContinue } else { $env:PYTHONIOENCODING = $prevPyIoEnc }
 }
 
 $totalSw.Stop()
