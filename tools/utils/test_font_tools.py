@@ -20,6 +20,7 @@ from fontTools.fontBuilder import FontBuilder
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.ttGlyphPen import TTGlyphPen
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables import ttProgram
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
@@ -292,6 +293,72 @@ class TestFontTools(unittest.TestCase):
             CF.calibrate_font(in_ttf, out_ttf, line_height=138.0)
         with self.assertRaises(ValueError):
             CF.calibrate_font(in_ttf, out_ttf, asc_ratio=1.2)
+
+    def test_winding_audit_and_fix_clears_stale_hinting(self) -> None:
+        # 合成含两类绕向缺陷的极小 TTF：
+        # 1) 「回」(U+56DE)：外框 CW + 内孔也错画成 CW（FreeType 填实心块 ■）+ 带非空 TrueType hinting；
+        # 2) 「丽」(U+4E3D)：外轮廓错画成 CCW（embolden 下反向收缩）+ 带非空 TrueType hinting。
+        pen_hui = TTGlyphPen(None)
+        # outer CW
+        pen_hui.moveTo((100, 0))
+        pen_hui.lineTo((100, 700))
+        pen_hui.lineTo((800, 700))
+        pen_hui.lineTo((800, 0))
+        pen_hui.closePath()
+        # inner hole WRONG CW (should be CCW)
+        pen_hui.moveTo((220, 120))
+        pen_hui.lineTo((220, 580))
+        pen_hui.lineTo((680, 580))
+        pen_hui.lineTo((680, 120))
+        pen_hui.closePath()
+        g_hui = pen_hui.glyph()
+        g_hui.program = ttProgram.Program()
+        g_hui.program.fromBytecode(b"\x00")  # dummy SVTCA[y] hinting byte
+
+        pen_li = TTGlyphPen(None)
+        # outer WRONG CCW (should be CW)
+        pen_li.moveTo((100, 0))
+        pen_li.lineTo((800, 0))
+        pen_li.lineTo((800, 700))
+        pen_li.lineTo((100, 700))
+        pen_li.closePath()
+        g_li = pen_li.glyph()
+        g_li.program = ttProgram.Program()
+        g_li.program.fromBytecode(b"\x00")
+
+        bad_ttf = self.tmp / "bad_winding.ttf"
+        fb = FontBuilder(1000, isTTF=True)
+        fb.setupGlyphOrder([".notdef", "H", "uni56DE", "uni4E3D"])
+        fb.setupCharacterMap({ord("H"): "H", ord("回"): "uni56DE", ord("丽"): "uni4E3D"})
+        fb.setupGlyf({
+            ".notdef": _rect_ttf(50, 0, 450, 700),
+            "H": _rect_ttf(80, 0, 620, 700),
+            "uni56DE": g_hui,
+            "uni4E3D": g_li,
+        })
+        fb.setupHorizontalMetrics({".notdef": (500, 50), "H": (700, 80), "uni56DE": (1000, 100), "uni4E3D": (1000, 100)})
+        fb.setupHorizontalHeader(ascent=900, descent=-200, lineGap=0)
+        fb.setupNameTable({"familyName": "BadWind", "styleName": "Regular", "licenseDescription": "SIL Open Font License 1.1"})
+        fb.setupOS2(version=4, sTypoAscender=900, sTypoDescender=-200, sTypoLineGap=0, usWinAscent=900, usWinDescent=200)
+        fb.setupPost()
+        fb.save(str(bad_ttf))
+
+        # 1) audit_font_metrics 自动检出绕向异常
+        info_before = AFM.analyze_font_bytes("BadWind", bad_ttf.read_bytes(), {"source": str(bad_ttf)})
+        self.assertEqual(info_before["winding_audit"]["issue_count"], 2)
+        self.assertTrue(any("轮廓绕向异常" in a for a in info_before["anomalies"]))
+
+        # 2) calibrate_font(..., fix_winding=True) 自动翻转绕向并清空失效 hinting
+        fixed_ttf = self.tmp / "fixed_winding.ttf"
+        res = CF.calibrate_font(bad_ttf, fixed_ttf, fix_winding=True)
+        self.assertEqual(res["winding_fix"]["fixed_glyphs"], 2)
+
+        info_after = AFM.analyze_font_bytes("FixedWind", fixed_ttf.read_bytes(), {"source": str(fixed_ttf)})
+        self.assertEqual(info_after["winding_audit"]["issue_count"], 0)
+        self.assertFalse(any("轮廓绕向异常" in a for a in info_after["anomalies"]))
+        with TTFont(str(fixed_ttf)) as tt:
+            self.assertEqual(tt["glyf"]["uni56DE"].program.getBytecode(), b"")
+            self.assertEqual(tt["glyf"]["uni4E3D"].program.getBytecode(), b"")
 
 
 if __name__ == "__main__":

@@ -52,5 +52,23 @@
     "stage": 0,
     "context": "Event / outcome",
     "file": "events_batch_demo.json"
+  },
+  {
+    "id": 2004,
+    "key": "EVT_NEW_BATCH_04",
+    "original": "<i>The quartermaster squints at the cracked axle.</i> \"We need to make an inspection of the wagon before we cross the Salt Wastes, captain.\"",
+    "translation": "<i>军需官眯眼打量裂开的车轴。</i>“在穿越盐荒原之前，我们必须对货车进行检查，队长。”",
+    "stage": 1,
+    "context": "Event / dialogue with stage direction & draft translationese",
+    "file": "events_batch_demo.json"
+  },
+  {
+    "id": 2005,
+    "key": "EVT_NEW_BATCH_05_OPT_1",
+    "original": "[Inspect the broken axle and ration the remaining Sunstone]",
+    "translation": "[检查折断的车轴，并定量分配余下的耀石]",
+    "stage": 1,
+    "context": "Event / choice option",
+    "file": "events_batch_demo.json"
   }
 ]

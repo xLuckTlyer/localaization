@@ -14,8 +14,8 @@
 | 全库精检 | [tools/mt/style_lint.py](mt/style_lint.py) | 全语料检查角色禁词、译腔、错字异体与跨片专名漂移 | Py |
 | 剧本审读 | [tools/mt/render_script.py](mt/render_script.py) | 导出纯中文剧本、富化多语核真补丁并按旧值守卫回写 | Py |
 | ParaTranz | [tools/paratranz/tools/Invoke-Paratranz.ps1](paratranz/tools/Invoke-Paratranz.ps1) | 读取公告与快照（兼容私密项目），预演吐 12 位确认码，多人高危写强制 `-ConfirmHash` | PS；按接口需令牌 |
-| 字体体检 | [tools/utils/audit_font_metrics.py](utils/audit_font_metrics.py) | 只读体检字体垂直度量、真实字形外框、港台居中标点、许可与覆盖（可出标尺图） | Py、fontTools |
-| 字体校准 | [tools/utils/calibrate_font.py](utils/calibrate_font.py) | 按需校准字面缩放、基线偏移与 `hhea`/`OS/2` 行高（不改原件、含 CFF2 守卫） | Py、fontTools |
+| 字体体检 | [tools/utils/audit_font_metrics.py](utils/audit_font_metrics.py) | 只读体检字体垂直度量、真实字形外框、港台居中标点、TTF 轮廓绕向反转、许可与覆盖（可出标尺图） | Py、fontTools |
+| 字体校准 | [tools/utils/calibrate_font.py](utils/calibrate_font.py) | 按需校准字面缩放、基线偏移、`hhea`/`OS/2` 行高与 TTF 绕向修复（`--fix-winding` 清失效 hinting） | Py、fontTools |
 | 后台截图 | [tools/utils/capture_window.py](utils/capture_window.py) | 按标题/句柄抓取指定窗口客户区（含 DPI 裁切与黑帧检测） | Windows、Py、Pillow |
 | 试玩反馈伴侣 | [tools/utils/playtest_companion/README.md](utils/playtest_companion/README.md) | 跨引擎 S5 后台托盘伴侣：`Alt+Q` 定格画红框/写备注、采日志增量与 `issues.jsonl` 落盘 | Windows、Py、Pillow |
 | Patch Kit 打包 | [tools/release/New-PatchKitPackage.ps1](release/New-PatchKitPackage.ps1) | 按 spec 构建 Overlay/Sidecar/DiffInstaller 零原版补丁包 | PS |

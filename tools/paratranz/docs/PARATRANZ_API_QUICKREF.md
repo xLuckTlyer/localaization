@@ -25,7 +25,7 @@
 
 ## 写操作
 
-共同要求：先 `-DryRun -Force`，再由人确认具体对象和影响，最后才可移除 `-DryRun`。预演不发请求，不能验证远端权限、当前路径或解析结果。
+共同要求：先 `-DryRun -Force`，再由人确认具体对象和影响，最后才可移除 `-DryRun`。预演不发请求，不能验证远端权限、当前路径或解析结果。针对 5 项高危文件/术语写操作（`UploadFile`、`UpdateFileTranslation`、`DeleteFile`、`ImportTerms`、`DeleteTerm`），`-DryRun -Force` 额外输出绑定操作、项目、目标路径/ID、覆盖开关与文件 SHA-256 的 12 位 `confirmHash`；真实执行前脚本自动查询项目人数——**多人协作项目（`members > 1` 或人数未知）强制校验匹配的 `-ConfirmHash`**（防跳步或载荷漂移），单人项目（`members <= 1`）可省略但显式传错码仍拒；`UpdateString` 不受此限。
 
 | Action | 方法与端点 | 必要输入及限制 |
 | --- | --- | --- |

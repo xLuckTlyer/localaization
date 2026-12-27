@@ -21,7 +21,10 @@
        而非取 `head.yMax/yMin` 极值，防止超大字库极值符号令 `usWin` 异常膨胀）；
      - 仅在 `OS/2.version >= 4` 时设置 `USE_TYPO_METRICS`（`fsSelection |= 0x80`），防止旧表越界；
   4. 可选更新 `name` 表字族/字重名称（`--family-suffix` / `--subfamily`），保留原版权与许可字段，
-     便于履行 `IPA Font License 1.0` / `SIL OFL` 等衍生改名要求。
+     便于履行 `IPA Font License 1.0` / `SIL OFL` 等衍生改名要求；
+  5. 可选修复 TTF 轮廓绕向缺陷（`--fix-winding`）：按嵌套深度检测外轮廓 CW/内孔 CCW 反转
+     （避免 FreeType 非零绕向填实心块 `■` 或 `variation_embolden` 反向收缩），翻转后同步清空
+     受影响字形失效的 TrueType hinting 字节码。
 
 用法示例：
     python calibrate_font.py \
@@ -42,7 +45,161 @@ from typing import Any
 from fontTools.pens.t2CharStringPen import T2CharStringPen
 from fontTools.pens.transformPen import TransformPen
 from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables import ttProgram
 from fontTools.varLib import instancer
+
+
+def _signed_area(pts: list[tuple[int, int]]) -> float:
+    n = len(pts)
+    return sum(
+        pts[i][0] * pts[(i + 1) % n][1] - pts[(i + 1) % n][0] * pts[i][1]
+        for i in range(n)
+    ) / 2.0
+
+
+def _point_in_poly(x: float, y: float, poly: list[tuple[int, int]]) -> bool:
+    inside = False
+    n = len(poly)
+    for i in range(n):
+        x1, y1 = poly[i]
+        x2, y2 = poly[(i + 1) % n]
+        if ((y1 > y) != (y2 > y)) and (x < (x2 - x1) * (y - y1) / (y2 - y1 + 1e-12) + x1):
+            inside = not inside
+    return inside
+
+
+def _reverse_tt_contour(
+    pts: list[tuple[int, int]], fls: list[int]
+) -> tuple[list[tuple[int, int]], list[int]]:
+    return [pts[0]] + list(reversed(pts[1:])), [fls[0]] + list(reversed(fls[1:]))
+
+
+def audit_glyf_winding(
+    tt: TTFont, codepoints: set[int] | None = None
+) -> list[dict[str, Any]]:
+    """按嵌套深度检查 TTF `glyf` 简单字形轮廓绕向（外轮廓 CW/负面积，内孔 CCW/正面积）。"""
+    if "glyf" not in tt:
+        return []
+    glyf = tt["glyf"]
+    cmap = tt.getBestCmap() or {}
+    bad: list[dict[str, Any]] = []
+    for cp, gname in sorted(cmap.items()):
+        if codepoints is not None and cp not in codepoints:
+            continue
+        g = glyf[gname]
+        if g.numberOfContours <= 0:
+            continue
+        coords, end_pts, _flags = g.getCoordinates(glyf)
+        contours: list[tuple[list[tuple[int, int]], float, tuple[int, int, int, int]]] = []
+        start = 0
+        for end in end_pts:
+            pts = list(coords[start : end + 1])
+            area = _signed_area(pts)
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            contours.append((pts, area, (min(xs), min(ys), max(xs), max(ys))))
+            start = end + 1
+        issues = []
+        for i, (pts_i, area_i, bb_i) in enumerate(contours):
+            if abs(area_i) < 10:
+                continue
+            depth = 0
+            for j, (pts_j, area_j, bb_j) in enumerate(contours):
+                if i == j or abs(area_j) <= abs(area_i):
+                    continue
+                if (
+                    bb_i[0] >= bb_j[0] - 2
+                    and bb_i[1] >= bb_j[1] - 2
+                    and bb_i[2] <= bb_j[2] + 2
+                    and bb_i[3] <= bb_j[3] + 2
+                ):
+                    cnt_in = sum(1 for (x, y) in pts_i if _point_in_poly(x, y, pts_j))
+                    if cnt_in >= 0.8 * len(pts_i):
+                        depth += 1
+            expected_sign = -1 if (depth % 2 == 0) else 1
+            actual_sign = 1 if area_i > 0 else -1
+            if actual_sign != expected_sign:
+                issues.append({
+                    "contour": i,
+                    "depth": depth,
+                    "area": round(area_i),
+                    "expected_sign": expected_sign,
+                })
+        if issues:
+            bad.append({
+                "char": chr(cp),
+                "codepoint": f"U+{cp:04X}",
+                "glyph": gname,
+                "contours": len(contours),
+                "issues": issues,
+            })
+    return bad
+
+
+def fix_glyf_winding(tt: TTFont) -> dict[str, Any]:
+    """自动翻转 `glyf` 绕向错误的轮廓，并清空受影响字形失效的 TrueType hinting 字节码。"""
+    if "glyf" not in tt:
+        return {"fixed_glyphs": 0, "fixed_chars": []}
+    glyf = tt["glyf"]
+    cmap = tt.getBestCmap() or {}
+    fixed_chars: list[str] = []
+    seen_glyphs: set[str] = set()
+    for cp, gname in sorted(cmap.items()):
+        if gname in seen_glyphs:
+            continue
+        g = glyf[gname]
+        if g.numberOfContours <= 0:
+            continue
+        coords, end_pts, flags = g.getCoordinates(glyf)
+        contours: list[list[Any]] = []
+        start = 0
+        for end in end_pts:
+            pts = list(coords[start : end + 1])
+            fls = list(flags[start : end + 1])
+            area = _signed_area(pts)
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            contours.append([pts, fls, area, (min(xs), min(ys), max(xs), max(ys))])
+            start = end + 1
+        changed = False
+        for i, (pts_i, fls_i, area_i, bb_i) in enumerate(contours):
+            if abs(area_i) < 10:
+                continue
+            depth = 0
+            for j, (pts_j, _fls_j, area_j, bb_j) in enumerate(contours):
+                if i == j or abs(area_j) <= abs(area_i):
+                    continue
+                if (
+                    bb_i[0] >= bb_j[0] - 2
+                    and bb_i[1] >= bb_j[1] - 2
+                    and bb_i[2] <= bb_j[2] + 2
+                    and bb_i[3] <= bb_j[3] + 2
+                ):
+                    cnt_in = sum(1 for (x, y) in pts_i if _point_in_poly(x, y, pts_j))
+                    if cnt_in >= 0.8 * len(pts_i):
+                        depth += 1
+            expected_sign = -1 if (depth % 2 == 0) else 1
+            actual_sign = 1 if area_i > 0 else -1
+            if actual_sign != expected_sign:
+                contours[i][0], contours[i][1] = _reverse_tt_contour(pts_i, fls_i)
+                changed = True
+        if changed:
+            new_coords: list[tuple[int, int]] = []
+            new_flags: list[int] = []
+            new_end_pts: list[int] = []
+            for pts, fls, _area, _bb in contours:
+                new_coords.extend(pts)
+                new_flags.extend(fls)
+                new_end_pts.append(len(new_coords) - 1)
+            g.coordinates = type(g.coordinates)(new_coords)
+            g.flags = type(g.flags)(new_flags)
+            g.endPtsOfContours = new_end_pts
+            # 翻转点序后原 TrueType hinting 指令点索引失效，必须清空防 FreeType 拉伸崩坏
+            g.program = ttProgram.Program()
+            g.program.fromBytecode(b"")
+            seen_glyphs.add(gname)
+            fixed_chars.append(f"{chr(cp)}(U+{cp:04X})")
+    return {"fixed_glyphs": len(seen_glyphs), "fixed_chars": fixed_chars}
 
 
 def _shift_glyf_y(tt: TTFont, dy_units: int) -> None:
@@ -155,8 +312,9 @@ def calibrate_font(
     use_typo_metrics: bool = True,
     family_suffix: str | None = None,
     subfamily: str | None = None,
+    fix_winding: bool = False,
 ) -> dict[str, Any]:
-    """对字体执行静态化（如为 VF）、字面缩放、基线平移与三表垂直度量统一，返回校准摘要。"""
+    """对字体执行静态化（如为 VF）、绕向修复、字面缩放、基线平移与三表垂直度量统一，返回校准摘要。"""
     if line_height is not None and not (0.5 <= line_height <= 3.0):
         raise ValueError(f"line_height 超出安全范围 (0.5..3.0): {line_height}")
     if not (0.1 <= asc_ratio <= 0.99):
@@ -178,6 +336,10 @@ def calibrate_font(
 
         orig_upm = int(tt["head"].unitsPerEm)
         is_cff = "CFF " in tt
+
+        winding_rep: dict[str, Any] | None = None
+        if fix_winding and "glyf" in tt:
+            winding_rep = fix_glyf_winding(tt)
 
         # 1. Scale via UPM (lossless for both TTF & CFF/OTF; scales glyph outlines & hmtx advances together)
         if abs(scale - 1.0) > 1e-4:
@@ -225,7 +387,7 @@ def calibrate_font(
         h = tt["hhea"]
         os2_ver = int(getattr(tt["OS/2"], "version", 0)) if "OS/2" in tt else None
         use_typo_now = bool(tt["OS/2"].fsSelection & 0x80) if "OS/2" in tt else None
-        return {
+        rep: dict[str, Any] = {
             "in_font": str(in_font),
             "out_font": str(out_font),
             "format": "CFF/OTF" if is_cff else ("CFF2/OTF" if "CFF2" in tt else "TTF/glyf"),
@@ -241,6 +403,9 @@ def calibrate_font(
             "use_typo_metrics": use_typo_now,
             "out_bytes": out_font.stat().st_size,
         }
+        if winding_rep is not None:
+            rep["winding_fix"] = winding_rep
+        return rep
     finally:
         tt.close()
 
@@ -256,6 +421,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--y-shift", type=float, default=0.0, help="基线上移量（em，正值上移）")
     ap.add_argument("--family-suffix", default=None, help="衍生字体族名后缀（用于合规改名）")
     ap.add_argument("--subfamily", default=None, help="衍生字重子族名（如 Regular）")
+    ap.add_argument("--fix-winding", action="store_true", help="修复 TTF 轮廓绕向反转并清空受影响字形失效 hinting")
     a = ap.parse_args(argv)
 
     res = calibrate_font(
@@ -268,6 +434,7 @@ def main(argv: list[str] | None = None) -> int:
         y_shift_em=a.y_shift,
         family_suffix=a.family_suffix,
         subfamily=a.subfamily,
+        fix_winding=a.fix_winding,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0

@@ -13,7 +13,7 @@
 
 - **适用条件**：发现 `OptimizedTranslation`，或界面调用 `tr()`。同时盘点 Ink 导入资源、`.gdc` 与 `.scn`；没有译表时直接查脚本和场景。
 - **已知死路**：把值当 msgid、把压缩当 FastLZ，或认为包内有某语言就已注册。`VERB_%s` 动态键不在常量池；全靠还原明文键重编 CSV 会漏未恢复槽位。
-- **造轮子做法**：查 `project.binary`（ECFG）的 `internationalization/locale/translations` 与选语。按版本读槽位并用 smaz 解码，从字面量与调用前缀/枚举复算 `get_message` 两级哈希；未证实槽单列。先在副本改已启用语言；双语再增表注册，用同版 `--import` 编 CSV。若仅原位替既有语种，可免明文键直写 `RSRC`：冻结 `hash_table`/`bucket_table` 全部键与结构，全槽改未压缩 UTF-8（`comp==unc`）重建 4B 对齐 `strings` 原位写回；多语槽位一致时可 1:1 跨语对齐。
+- **造轮子做法**：查 `project.binary`（ECFG）的 `internationalization/locale/translations` 与选语。按版本读槽位并用 smaz 解码，从字面量与调用前缀/枚举复算 `get_message` 两级哈希；未证实槽单列。冒烟可在副本改已启用语言，**正式交付优先挂载独立 `zh` locale**（`TranslationServer.add_translation()` 注册 `zh` 译表 + `translation_remaps` + 扩展语言菜单），保留原语言随时切回；若默认 `en.translation` 省略了 `locale` 属性而同构 `fr.translation` 显式序列化了 `locale="fr"`，可直接以其为模板原位改 `"zh"` 并赋独立 UID（免重编 CSV）。仅在遇硬阻塞退回原位替换既有语种且不增删键时，可免明文键直写 `RSRC`：冻结 `hash_table`/`bucket_table` 全部键与结构，全槽改未压缩 UTF-8（`comp==unc`）重建 4B 对齐 `strings` 原位写回；多语槽位一致时可 1:1 跨语对齐。
 - **通关断言**：恢复键命中原槽原值，免键直写回读 `hash_table`/`bucket_table` 零变动且 `comp==unc`、全槽零漏；成包切换后菜单与拼接键均命中，重算体积增长。
 
 ## 3. Ink 中控制流正常，成句却有空隙或重复人名
@@ -48,8 +48,8 @@
 ## 6. 译完名字后查表、剧情或读档失效
 
 - **适用条件**：显示名同时参与拼节点名、字典索引、`match`、比较、前缀裁切、拆词或脚本与 Ink 间的参数传递。
-- **已知死路**：只改显示端共用的常量，导致中文查英文注册表。反过来全局替换同值字符串，又会误伤资源类型提示、类名和存档字段。
-- **造轮子做法**：能改源码时统一以稳定 ID 查找，在展示端映射译名；反查 Ink 外部函数、变量写回与比较。二进制迁键按用途成组覆盖 GDC、场景属性、内部资源/动画库键与动画轨道，并追外部引用；`ResourceLoader.load(path, type_hint)` 第二参数不译，查不全保留内部键。漏译排查做**双回扫**：交叉核对排除项 × 装配正则，并扫场景属性/内部资源名/动画轨道三面未映射原文。
+- **已知死路**：只改显示端共用的常量，导致中文查英文注册表；全局替换同值字符串又会误伤资源类型提示、类名和存档字段。另须防原版脚本两类国际化暗坑：① UI 误拼场景树 `Node.name` 而非资源译键 `descriptor.name` 致悬停/标题漏译；② 成员变量在实例化期缓存 `tr(KEY)` 并把中文译名回传给英文键配色/贴图表，致切语滞留且中文下角色配色静默丢失。
+- **造轮子做法**：能改源码时统一以稳定 ID 查找，在展示端映射译名；反查 Ink 外部函数、变量写回与比较。全量反编译排查玩家向脚本中的 `.name` 拼接（区分 `Node.name` 与 `descriptor.name`）及初始化缓存 `tr()` 回传查表的逻辑：展示侧实时调 `tr(KEY)` 并视需响应 `NOTIFICATION_TRANSLATION_CHANGED`，查表/配色侧始终传稳定英文键。二进制迁键按用途成组覆盖 GDC、场景属性、内部资源/动画库键与动画轨道，并追外部引用；`ResourceLoader.load(path, type_hint)` 第二参数不译，查不全保留内部键。漏译排查做**双回扫**：交叉核对排除项 × 装配正则，并扫场景属性/内部资源名/动画轨道三面未映射原文。
 - **通关断言**：双向扫描应迁处无旧键、保留处无误写，新引用各有唯一目标；闸门严禁 `gate | tail && repack` 管道吞退出码，须先验退出码再封包。实机核对触发、动画、跨脚本剧情和旧档。
 
 ## 7. 中文命令能显示，输入或补全失败
@@ -62,9 +62,9 @@
 ## 8. 开发机无方框，换机器缺字或折行异常
 
 - **适用条件**：界面依赖默认主题或系统回退，长中文段落按英文单词折行。
-- **已知死路**：本机有字形不代表包内已加载；只查源字体难发现导入错误；`AUTOWRAP_WORD(2)` 中文不折行溢出；系统字体不可再分发。
-- **造轮子做法**：选可再分发字体并附许可；将 `.ttf.import` 与 `[remap] path` 指向的 `.fontdata` 入包，在 ECFG 设 `gui/theme/custom_font` 并查局部覆盖，有原主字体→回退链时可仅替换回退 `.fontdata` 保原拉丁字体；运行期用 `FontFile` 动态挂接字体时须保留强引用防缓存回收。读成包 `.fontdata` 以主字体 ∪ 回退链 cmap 比对终版可见码点，并配合 `audit_font_metrics.py` 核对垂直度量、字面高度比与港台居中标点。换 CJK 字体必做双检查：清右对齐尾随空格防左移出屏；`FontVariation` 负间距致中文行重叠可置零修复；无界面 `--headless` 排版探针须显式固定 `oversampling=1.0`。正文试 `AUTOWRAP_ARBITRARY` 或 `AUTOWRAP_WORD_SMART(3)`（见 §11）。
-- **通关断言**：包内字体零缺口，主题和控件实用目标字体；逐屏核对长段、右对齐、行距、标点与等宽列，回显未解锁剧情不代表已触发。
+- **已知死路**：本机有字形不代表包内已加载；只查源字体难发现导入错误；`AUTOWRAP_WORD(2)` 中文不折行溢出；忽略垂直度量偏差或开源美术体 TTF 轮廓绕向反转/漏孔（内孔顺时针填成实心块 `■`，或 `variation_embolden > 0` 下反向收缩，翻转绕向后不清空失效 `g.program` hinting 亦会拉伸崩坏）；把 `cmap=0` 当作视觉通过；系统字体不可再分发。
+- **造轮子做法**：选可再分发字体并附许可（OFL 附 1.1 正文并避让保留名，IPA 1.0 衍生改制须改名）；将 `.ttf.import` 与 `[remap] path` 指向的 `.fontdata` 入包，在 ECFG 设 `gui/theme/custom_font` 并查局部覆盖，有原主字体→回退链时可仅替换回退 `.fontdata` 保原拉丁字体；运行期用 `FontFile` 动态改写 `.fallbacks` 须在 autoload 强引用钉住防缓存卸载（并于 `_exit_tree()` 清空防退出告警）。读成包 `.fontdata` 以主字体 ∪ 回退链 cmap 比对终版可见码点，配合 `audit_font_metrics.py` 核对垂直度量、字面高度比、港台居中标点与 **TTF 轮廓绕向反转**；绕向异常可用 `calibrate_font.py --fix-winding` 按嵌套深度翻转并清空失效 hinting（上游漏绘内孔时补 CCW 孔洞或剔出标题字 cmap 交正文回退）。**度量公式仅作防爆护栏，严禁替代实景目视定稿**。换 CJK 字体必做双检查：清右对齐尾随空格防左移出屏；`FontVariation` 负间距致中文行重叠可置零修复；无界面 `--headless` 排版探针须显式固定 `TextServerManager.get_primary_interface().font_set_global_oversampling(1.0)`（防默认 `64×64` 视口压低 `oversampling` 致行高失真约 3×）。正文试 `AUTOWRAP_ARBITRARY` 或 `AUTOWRAP_WORD_SMART(3)`（见 §11）。
+- **通关断言**：包内字体零缺口，主题和控件实用目标字体；`cmap=0` 仅证明不缺字，须在主界面、对白、浮窗、中英混排实景由人眼确认基线/字号和谐度与绕向零黑块，逐屏核对长段、右对齐、行距、标点与等宽列，回显未解锁剧情不代表已触发。
 
 ## 9. 术语改名与迭代重建
 
@@ -77,14 +77,14 @@
 
 - **适用条件**：大体积外置 PCK v2 或内嵌尾目录 PCK v4 单文件 EXE，需原件零改动、免参数启动与快速卸载。
 - **已知死路**：`Main::setup2()` 在脚本前即缓存译表，仅 `load_resource_pack` 不重载仍读原表；在 `override.cfg` 写 `gui/theme/custom_font` 早于挂包缺文件；覆写脚本漏配 `.gd.remap` 仍走 `.gdc`。
-- **造轮子做法**：审 `project.binary` 确认无全局主题预载且首位 autoload 可继承，同目录放三件套：`override.cfg`（保持首位）+ 继承原类的 `boot.gd` + 差分 `.pck`。在 `_init()` 挂包后落实三条硬细节：① 不在 `override.cfg` 写 `gui/theme/custom_font`，改为挂包后赋 `ThemeDB.fallback_font` 与 `ThemeDB.get_default_theme().default_font`；② 先 `TranslationServer.clear()`，再 `CACHE_MODE_REPLACE` 重载并 `add_translation()`；③ 启动期须防默认配置或存档读回把 `zh_CN` 覆盖回原语言的竞态。覆写脚本成对放 `.gd`/`.gd.remap`。无法抢占首位时降级为「流式表头替换 + 16B 对齐 EOF 追加」（备份原表头，卸载写回并 `truncate`）。
+- **造轮子做法**：审 `project.binary` 确认无全局主题预载且首位 autoload 可继承，同目录放三件套：`override.cfg`（保持首位）+ 继承原类的 `boot.gd` + 差分 `.pck`。在 `_init()` 挂包后落实四条硬细节：① 不在 `override.cfg` 写 `gui/theme/custom_font`，改为挂包后赋 `ThemeDB.fallback_font` 与 `ThemeDB.get_default_theme().default_font`（动态改写 `FontFile.fallbacks` 须在 autoload 强引用钉住防卸载）；② 优先挂载独立 `zh` locale（`add_translation()` 追加），仅原位覆写既有语种时先 `TranslationServer.clear()` 再 `CACHE_MODE_REPLACE` 重载并 `add_translation()`；③ 将系统 `zh_CN` 归一映射为独立 `"zh"` 时，须在 `_notification()` 加 `is_node_ready()` 与依赖子节点非空守卫并配 `_ready()` `call_deferred` 兜底，防启动期抢跑致界面锁死；④ 旧存档首次持久化写入的英文默认槽名（如 `.tres` 中的 `Save slot #1`）切中文后仍显英文并非漏译，仅在补丁说明提示手动重命名或删空槽，严禁覆盖玩家自定义槽名。覆写脚本成对放 `.gd`/`.gd.remap`。无法抢占首位时降级为「流式表头替换 + 16B 对齐 EOF 追加」（备份原表头，卸载写回并 `truncate`）。
 - **通关断言**：原件 SHA-256 零变动、无界面启动零报错，第二顺位 autoload 即读中文与字体，删三件套无损还原（降级方案卸载逐字节还原）。
 
 ## 11. 中文折行溢出、截断变空与高亮 BBCode 嵌套撕裂
 
 - **适用条件**：`TextServerAdvanced` 渲染无空格中文，或脚本按空格截断、手写折行、补全及别名自动高亮。
-- **已知死路**：`AUTOWRAP_WORD(2)` 中文排单行溢出；`.split(" ")` 用于简介截断、自定义 `_draw()` 手写 `_wrap()` 或分词补全时，超长中文首轮 `break` 变空 `"[...]"`、溢出或补全失效；别名串行 `RegEx.sub` 使短别名命中长别名中段，导致 `[url=...]` 嵌套撕裂与误解锁。
-- **造轮子做法**：`boot.gd::_enter_tree()` 监听 `node_added` 将 `AUTOWRAP_WORD(2)` 升格为 `AUTOWRAP_WORD_SMART(3)`（免改 `.scn`）。全扫 `.gdc` 对译文调 `.split(" ")`/`get_slice`（含简介截断、`_draw()` 手写 `_wrap()` 与分词补全），遇 CJK 改按字符宽或定长切分。别名高亮改先按保护段正则（`[url]…[/url]`、`[code]…[/code]`、`[…]`）切分，仅在纯文本段匹配替换，确认段外命中再派发解锁信号。
+- **已知死路**：`AUTOWRAP_WORD(2)` 中文排单行溢出；`.split(" ")` 用于简介截断、自定义 `_draw()` 手写 `_wrap()` 或分词补全时，超长中文首轮 `break` 变空 `"[...]"`、溢出或补全失效；直接拿拉丁单宽 `max_chars`/`.left(N)` 截断 CJK 双宽汉字会多行砸穿固定框；中文段间 `\n\n` 硬插半角空格会令 `AUTOWRAP_WORD_SMART` 提前断行浪费整行；原 1–2 行居中大字屏折成 ≥3 行挤出孤字寡妇行；别名串行 `RegEx.sub` 使短别名命中长别名中段，导致 `[url=...]` 嵌套撕裂与误解锁。
+- **造轮子做法**：`boot.gd::_enter_tree()` 监听 `node_added` 将 `AUTOWRAP_WORD(2)` 升格为 `AUTOWRAP_WORD_SMART(3)`（免改 `.scn`）。全扫 `.gdc` 对译文调 `.split(" ")`/`get_slice`/`.left(N)`（含简介截断、`_draw()` 手写 `_wrap()` 与分词补全），遇 CJK 按显示宽度权重（全角≈2、半角≈1）折算上限且段间合并勿插半角空格；固定框浮窗与居中大字屏用无界面 `TextServer` 布局探针（配 `font_set_global_oversampling(1.0)`）前置检测超框与居中寡妇行。别名高亮改先按保护段正则（`[url]…[/url]`、`[code]…[/code]`、`[…]`）切分，仅在纯文本段匹配替换，确认段外命中再派发解锁信号。
 - **通关断言**：原 `autowrap_mode=2` 长句恢复多行；超限与双段中文简介零空截断/双空格/溢出；全库高亮零嵌套、零错配、零误解锁且独立短别名仍高亮。
 
 ## 12. 多语 Ink 筛台词与二手英译原语溯源

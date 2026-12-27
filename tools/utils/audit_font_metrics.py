@@ -16,7 +16,7 @@
      计算 CJK 相对拉丁 `H` 的字面高度比与基线下沉幅度，并自动检出疑似港台居中标点
      （`，。、` 若 `xmin > 0.25` 或 `ymin > 0.15` 告警）；
   3. 覆盖与合规信息：CJK 码点数、GB2312 6,763 缺失数、可选目标语料码点缺失数、`fvar` 可变轴检查、
-     Godot `FontFile` 的 `msdf` 标记、`name` 表字体族/版权/许可摘录与只读 `license_hint` 提示；
+     TTF 轮廓绕向反转自检、Godot `FontFile` 的 `msdf` 标记、`name` 表字体族/版权/许可摘录与只读 `license_hint` 提示；
   4. 可选输出 `--render-strip <png>` 离线标尺对照图（叠画基线、参考 `H` 高线与 `hhea` 行高框）。
 
 用法示例：
@@ -50,6 +50,9 @@ GODOT_TOOLS_DIRS = (
     SCRIPT_DIR / "godot",
     SCRIPT_DIR.parent.parent / "recipes" / "godot4-ink-sample",
 )
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+import calibrate_font as CF  # noqa: E402
 
 SAMPLE_LATIN = ("H", "x", "p", "g")
 SAMPLE_CJK = ("国", "永", "一", "中")
@@ -413,6 +416,30 @@ def analyze_font_bytes(
 
         fmt = "CFF/OTF" if ("CFF " in tt or "CFF2" in tt) else "TTF/glyf"
 
+        winding_audit: dict[str, Any] | None = None
+        if "glyf" in tt:
+            if corpus_cps is not None:
+                w_scope = "corpus"
+                w_target: set[int] | None = corpus_cps
+            elif cjk_total > 0:
+                w_scope = "gb2312"
+                w_target = get_gb2312_codepoints() | {ord(c) for c in SAMPLE_CJK}
+            else:
+                w_scope = "all"
+                w_target = None
+            w_issues = CF.audit_glyf_winding(tt, codepoints=w_target)
+            winding_audit = {
+                "checked_scope": w_scope,
+                "issue_count": len(w_issues),
+                "sample": w_issues[:20],
+            }
+            if w_issues:
+                chars_preview = "".join(item["char"] for item in w_issues[:12])
+                anomalies.append(
+                    f"TTF 轮廓绕向异常（{len(w_issues)} 字，scope={w_scope}，样例：{chars_preview}；"
+                    "可能呈实心块 ■ 或在 embolden 下反向收缩，可用 calibrate_font.py --fix-winding 修复并复核内孔）"
+                )
+
         return {
             "label": label,
             "source": source_meta.get("source"),
@@ -446,6 +473,7 @@ def analyze_font_bytes(
             },
             "names": names,
             "license_hint": license_info,
+            "winding_audit": winding_audit,
             "anomalies": anomalies,
         }
     finally:

@@ -39,4 +39,4 @@ python font_coverage_gate.py --game-root stage/game --font fonts/body.ttf fonts/
 
 - `font_supplement.py --target <目标TTF> --source <字源> --chars <缺字文本> --out <新TTF>` 只适用于目标含 `glyf` 的字体。`--chars` 可读纯文本或 JSON 数组；不要直接传整份检查报告。按需加 `--bitmap-json`、`--pixel-grid` 和 `--proof`，审查基线、字重、笔画，换入副本后重跑字体检查。
 - [build_bilingual_tl.py](build_bilingual_tl.py) `--stage-game stage/game --out bilingual-output --src-lang zh --lang bilingual` 生成独立镜像。核对 `selfcheck.json`、逐文件条数、跳过项、标签和 `screens.rpy.diff`；按钮锚点未匹配时需手工接入。单行双引号以外的写法、直接写入源码的中文、树外翻译和未复制的资源都需另查。
-- 用 `python -B test_renpy_tools.py -v`（见 [test_renpy_tools.py](test_renpy_tools.py)）跑离线回归，覆盖定位、成对修改、全树检查与双语 `--extra-strings` 重键守卫。每次合并后再用匹配版本的 SDK 做脚本检查，在隔离副本中切换语言，走通知、菜单、条件分支和读档路径，核对字体及长文本换行。
+- 用 `python -B test_renpy_tools.py -v`（见 [test_renpy_tools.py](test_renpy_tools.py)）跑离线回归，覆盖定位、成对修改、全树检查、双语 `--extra-strings` 重键守卫及字体覆盖/补字单测。每次合并后再用匹配版本的 SDK 做脚本检查，在隔离副本中切换语言，走通知、菜单、条件分支和读档路径，核对字体及长文本换行。

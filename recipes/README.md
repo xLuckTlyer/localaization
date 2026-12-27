@@ -4,7 +4,7 @@
 
 | 你手里的文件 | 从哪里开始 |
 | --- | --- |
-| Godot 4 的内嵌 PCK、`.translation`、`.gdc`、Ink 资源 | [Godot 4 与 Ink](godot4-ink-sample/README.md) |
-| Ren’Py 可读 `.rpy`、翻译目录和嵌入代码的字符串 | [Ren’Py 嵌入式文案](renpy-embedded-sample/README.md) |
+| Godot 4 的独立/内嵌 PCK（v2/v3/v4）、`.translation`、`.gdc`（v100/v101）、Ink 资源 | [Godot 4 与 Ink](godot4-ink-sample/README.md) |
+| Ren’Py 可读 `.rpy`、翻译目录、嵌入代码字符串、双语镜像与字体补字 | [Ren’Py 嵌入式文案](renpy-embedded-sample/README.md) |
 
 先选一段能在游戏里找到的文本。记录原文、位置和预期显示；只改该处，回读文件并在引擎中走到相同位置。确认分支、变量和存档行为没变，再扩大范围。失败时丢弃输出副本，从原件重建。

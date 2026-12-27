@@ -56,7 +56,11 @@ class RepoHygiene(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tracked = files()
-        cls.sources = cls.tracked + files('--others', '--exclude-standard', '--', '*.md', '*.py')
+        extra_untracked = files(
+            '--others', '--exclude-standard', '--',
+            '*.md', '*.py', '*.ps1', '*.bat', '*.yml', '*.yaml',
+        )
+        cls.sources = list(dict.fromkeys(cls.tracked + extra_untracked))
         cls.docs = [p for p in cls.sources if p.suffix.lower() == '.md']
 
     def test_privacy(self):
@@ -110,6 +114,55 @@ class RepoHygiene(unittest.TestCase):
                 self.assertLessEqual(len((ROOT / name).read_bytes().splitlines()), limit)
         self.assertLessEqual((ROOT / 'tools/INDEX.md').stat().st_size, 6144)
         self.assertLessEqual(sum(p.stat().st_size for p in self.docs), 220000)
+
+    def test_tools_index_coverage(self):
+        index_path = ROOT / 'tools/INDEX.md'
+        markdown = CODE.sub('', index_path.read_text(encoding='utf-8-sig'))
+        indexed = set()
+        for match in LINK.finditer(markdown):
+            url = match[1] or match[2]
+            if url.lower().startswith(('https://', 'http://', 'mailto:', '#')):
+                continue
+            target = (index_path.parent / unquote(url.split('#', 1)[0])).resolve()
+            self.assertTrue(target.is_file(), f'INDEX link target missing: {url}')
+            indexed.add(target.relative_to(ROOT).as_posix())
+
+        # Every runnable top-level tool under tools/ (excluding tests/ and internal kit/package submodules)
+        # must be registered in tools/INDEX.md so the index never silently drifts.
+        for path in self.sources:
+            rel = path.relative_to(ROOT).as_posix()
+            if not rel.startswith('tools/'):
+                continue
+            parts = rel.split('/')
+            if 'tests' in parts or 'patch_kit' in parts or 'playtest_companion' in parts:
+                continue
+            if path.suffix.lower() not in ('.py', '.ps1', '.html'):
+                continue
+            if path.name.startswith(('test_', 'Test-')) or path.name in ('__init__.py', '__main__.py'):
+                continue
+            with self.subTest(tool=rel):
+                self.assertIn(rel, indexed, f'unregistered tool missing from tools/INDEX.md: {rel}')
+        self.assertIn('tools/utils/playtest_companion/README.md', indexed)
+        self.assertIn('tools/release/patch_kit/patch_spec.example.json', indexed)
+
+    def test_windows_script_encodings(self):
+        for path in self.sources:
+            rel = path.relative_to(ROOT).as_posix()
+            data = path.read_bytes()
+            if path.suffix.lower() == '.ps1' and not data.isascii():
+                with self.subTest(ps1=rel):
+                    self.assertTrue(
+                        data.startswith(b'\xef\xbb\xbf'),
+                        f'non-ASCII PowerShell script must use UTF-8 with BOM: {rel}',
+                    )
+            elif path.suffix.lower() == '.bat':
+                with self.subTest(bat=rel):
+                    self.assertTrue(data.isascii(), f'batch launcher must be pure ASCII: {rel}')
+                    self.assertNotIn(
+                        b'\n',
+                        data.replace(b'\r\n', b''),
+                        f'batch launcher must use CRLF line endings: {rel}',
+                    )
 
     def test_python_and_artifacts(self):
         for path in self.tracked:
