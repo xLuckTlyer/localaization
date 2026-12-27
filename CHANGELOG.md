@@ -9,6 +9,7 @@
 - **字体度量与 TTF 轮廓绕向校准套件**：新增 `tools/utils/audit_font_metrics.py`、`calibrate_font.py` 与 `test_font_tools.py`，支持 `hhea`/`OS/2` 三表度量、真实字形外框、港台居中标点、TTF 轮廓绕向反转自动体检、`--fix-winding` 修复与失效 hinting 清理、许可提示及离线标尺图渲染。
 - **MT v1.8 全库精检与纯中文剧本核真**：新增 `tools/mt/style_lint.py`（角色禁词/敬称、剥离 `<i>` 舞台旁白、译腔、错字异体、跨片专名漂移、Pass C 降噪、`--worldview non-cn`）与 `tools/mt/render_script.py`（v2 `clean` 零噪音剧本、连续选项合头、`enrich-patch` 双语/多语核真富化、双重旧值断言安全回写）。
 - **零原版 Patch Kit 与构建环境自检**：新增 `tools/release/New-PatchKitPackage.ps1`、`patch_kit/`（L1 `Overlay` > L2 `Sidecar` > L3 `DiffInstaller`，玩家端零 Python、PS 5.1/7+ 兼容、原子写与对称卸载）及开发者端 10 秒离线自检 `tools/release/build_env/check_build_env.py`。
+- **写审拆料与翻译双闸纪律**：将 [中文翻译写法基线（写手侧）](knowledge/translation-craft-and-polish.md) 与新增的 [中文翻译独立审校与排雷清单（审校侧）](knowledge/translation-audit-checklist.md) 彻底拆开（不把长串排雷清单倒进翻译提示词，删去共享层虚构句改由真实种子译例定标），确立开跑闸/扩量闸双人工闸门、审校直接给可替换整句、大批（≥50 条）零发现异常抽查、二手英译主动引入原语核查及冻结版本目录严禁 `--in-place` 覆写纪律。
 - **一键离线自测与 CI 门面**：新增 `tests/Run-AllTests.ps1`、GitHub Actions Windows CI（`.github/workflows/ci.yml`）、`examples/README.md`、`CONTRIBUTING.md` 及 Issue/PR 模板。
 
 ### 变更与强化

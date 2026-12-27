@@ -24,7 +24,7 @@
 | 模块 | 路径 | 解决什么问题 |
 |---|---|---|
 | **Agent 总路由与六阶段行动卡** | [AGENTS.md](AGENTS.md) · `skills/` | 极薄入口按场景按需加载，避免把无关规则塞爆上下文；内置单项目默认与多项目升档方案 |
-| **实战引擎排雷与翻译知识库** | [knowledge/README.md](knowledge/README.md) | 沉淀 Unity、Godot 4、Ren'Py、AI 防漂移与**中文翻译润色 / 独立盲审**可执行排雷卡 |
+| **实战引擎排雷与翻译知识库** | [knowledge/README.md](knowledge/README.md) | 沉淀 Unity、Godot 4、Ren'Py、AI 防漂移与**写审分离（写手基线 + 独立审校排雷清单）**知识卡 |
 | **通用工具底座** | [tools/INDEX.md](tools/INDEX.md) | 纯标准库 MT v1.8（全库精检/剧本核真）与构建自检；ParaTranz 安全读写（多人确认码）；字体度量/绕向校准、跨引擎试玩反馈伴侣与 L1–L3 零原版 Patch Kit |
 | **单游戏绿皮参考范例** | [recipes/README.md](recipes/README.md) | Godot 4 + Ink（独立/内嵌 PCK、v100/v101 GDC）与 Ren'Py 嵌入式文案/双语镜像/字体补字范例（抄思路用，严禁裸跑） |
 | **建档、风格与交付模板 / 样例** | `templates/` · [examples/](examples/README.md) | 项目建档、**冷启动风格指南**、L1–L3 补丁发布与试玩反馈模板，及 5 分钟离线跑通的 v1.8 虚构样例 |
@@ -75,7 +75,7 @@ S1 接入盘点 ─▶ S2 提取与回填校验 ─▶ S3 协作翻译 / AI 试�
 | 你现在手头的目标 | 直接打开 |
 |---|---|
 | 找游戏文本与字体、给新游戏写提取/回填脚本并做 roundtrip 自测 | [S1–S2 接入与提取](skills/s1-s2-inspect-and-extract.md) · [引擎排雷卡](knowledge/README.md) |
-| 用 AI 批量翻译或试校，管住术语、角色口吻、标签与换行 | [S3 AI 翻译与质检](skills/s3-ai-translate-and-qa.md) · [防漂移](knowledge/ai-mt-anti-drift.md) · [翻译与盲审](knowledge/translation-craft-and-polish.md) |
+| 用 AI 批量翻译或试校，管住术语、角色口吻、标签与换行 | [S3 AI 翻译与质检](skills/s3-ai-translate-and-qa.md) · [写手基线](knowledge/translation-craft-and-polish.md) · [审校清单](knowledge/translation-audit-checklist.md) |
 | 从 ParaTranz 拉公告/词条，或经预演后安全回写译文 | [S3–S4 ParaTranz 同步](skills/s3-s4-paratranz-sync.md) |
 | 排查缺字/绕向、试玩伴侣取证、打可回滚补丁包与适配更新 | [S5–S6 实机与发布](skills/s5-s6-font-test-release.md) |
 | **进阶**：同时维护 ≥2 个项目，需要独立分支与素材目录隔离 | [多项目工作区升档](skills/multi-project-workspace.md) |

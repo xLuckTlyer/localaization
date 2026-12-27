@@ -1,9 +1,9 @@
 # AI 辅助翻译与定点试校工具套件 v1.8
 
 本目录提供零第三方依赖、默认离线的脚本工具（仅 API 执行器可显式联网），用于把 ParaTranz 导出的词条与术语表串成**防跑偏、可审计**的翻译与审校闭环：
-**① 公告与快照盘点 → ② 预扫、隔离结果 → ③ 阶段 A 盲抽定稿指南，阶段 B 切包 → ④ 翻译或试校 → ⑤ 同口径 QA、全语料风格精检、纯中文剧本审读/补丁核真回写、独立二审与导出**。
+**① 公告与快照盘点 → ② 预扫、隔离结果 → ③ 阶段 A 盲抽定稿指南（过开跑闸），阶段 B 试点/全量分目录切包 → ④ 翻译或试校（试点过扩量闸再扩全量） → ⑤ 同口径 QA、全语料风格精检、纯中文剧本审读/补丁核真与新版本目录回写（禁对冻结目录 `--in-place`）、独立二审与导出**。
 
-首次操作先读 [S3 操作流程](../../skills/s3-ai-translate-and-qa.md)。出现术语漂移、重复句误覆盖或复测失真时，查[排错知识卡](../../knowledge/ai-mt-anti-drift.md)。
+首次操作先读 [S3 操作流程](../../skills/s3-ai-translate-and-qa.md)（写手侧读[写手基线](../../knowledge/translation-craft-and-polish.md)，审校侧读[独立审校与排雷清单](../../knowledge/translation-audit-checklist.md)）。出现术语漂移、重复句误覆盖或复测失真时，查[防漂移知识卡](../../knowledge/ai-mt-anti-drift.md)。
 
 ## 工具清单
 
@@ -71,17 +71,17 @@ python -B .\tools\mt\extract_style_samples.py @sourceArgs --min-stage 5 `
   --max-samples 60 --max-words 9000 --out "$work/samples.md"
 ```
 
-将公告与 `samples.md` 交给未接触待校内容的译者或模型定稿 `$work/guide.md`，与 `samples.meta.json` 一并封存；切包后严禁回改指南。确认重复原文可统一复用时保留 `--dedup` 与第 5 步 `--propagate-dups`；可选 `--reference-card` 挂自定义次级参考卡。
+将公告与 `samples.md` 交给未接触待校内容的译者或模型，对照[写手基线](../../knowledge/translation-craft-and-polish.md)定稿 `$work/guide.md`（不倒灌长串排雷清单），连同核心专名候选与种子译例经人工确认锁定（完成**开跑闸**），并与 `samples.meta.json` 一并封存；切包后严禁回改指南。确认重复原文可统一复用时保留 `--dedup` 与第 5 步 `--propagate-dups`；可选 `--reference-card` 挂自定义次级参考卡。
 
 ```powershell
 python -B .\tools\mt\build_web_packs.py @sourceArgs --style-guide "$work/guide.md" `
   --announcements "$pz/announcements.json" --extra-terms "$work/scan/provisional_terms.json" `
   --voices "$work/character_voices.json" --mode review --target-stages 1 `
   --max-items 30 --max-words 2500 --limit-items 80 --dedup --enable-discovery `
-  --out-dir "$work/packs"
+  --out-dir "$work/pilot_packs"
 ```
 
-按盘点结果配合 `--file-filter`、`--key-filter` 选完整事件；初译改用 `--mode translate --target-stages 0`。正式批次另开目录，试点通过后才移除 `--limit-items`。
+按盘点结果配合 `--file-filter`、`--key-filter` 选完整事件；初译改用 `--mode translate --target-stages 0`。**试点包与全量包目录必须物理分离**；50–100 条试点经人工完整对照过目放行（通过**扩量闸**）后，再另建全量包目录并移除 `--limit-items`。
 
 ### 4. 处理同一轮包（网页工作台或 API）
 
@@ -114,20 +114,22 @@ python -B .\tools\mt\style_lint.py --packs-dir "$work/packs" --trans-dir "$work/
   --voices "$work/character_voices.json" --terms "$pz/terms*.json" `
   --worldview non-cn --report "$work/style_lint.json" --render-md "$work/style_lint.md"
 
-# B. 纯中文 clean v2 剧本导出 -> 稀疏补丁双语核真富化 -> 安全回写（纯中文盲读候选须经双语/原生语核真后再回写）
-python -B .\tools\mt\render_script.py export --packs-dir "$work/packs" --trans-dir "$work/run" `
+# B. 纯中文 clean v2 剧本导出 -> 补丁双语/原语核真富化 -> 新版本目录安全回写
+#    注意：纯中文盲读候选须经双语/原生语核真后再回写；严禁对已冻结版本目录（v1/v2/...）使用 --in-place，
+#    先 --dry-run 人眼核对 patch_review.md 后再落盘到新目录并重跑 qa_check.py
+python -B .\tools\mt\render_script.py export --packs-dir "$work/packs" --trans-dir "$work/v1_out" `
   --speaker-map "$work/character_voices.json" --out "$work/review_script.md"
 python -B .\tools\mt\render_script.py enrich-patch --patch "$work/ai_patch.json" `
   --manifest "$work/review_script.manifest.json" --extra-lang "fr=$work/fr.json" `
   --context-window 2 --out "$work/enriched_patch.json" --render-md "$work/enriched_patch.md"
 python -B .\tools\mt\render_script.py apply --patch "$work/ai_patch.json" `
-  --manifest "$work/review_script.manifest.json" --target "$work/run" `
-  --out "$work/run_polished" --propagate-dups --render-review "$work/patch_review.md" --dry-run
+  --manifest "$work/review_script.manifest.json" --target "$work/v1_out" `
+  --out "$work/v2_out" --propagate-dups --render-review "$work/patch_review.md" --dry-run
 ```
 
 #### 独立二审与本地导出
 
-`--mode audit` 只报必改与高价值润色（自动忽略 `--enable-discovery` 与 `--dedup`）；`--drafts-dir` 按 UID 覆盖快照现译（沿用同组过滤参数），默认跳过空译（`--include-empty-drafts` 可保留）。完成二审并复跑 QA 通过后，另行导出本地初稿：
+审校口径见[独立审校与排雷清单](../../knowledge/translation-audit-checklist.md)（与写手基线分离）。`--mode audit` 只报必改与高价值润色（自动忽略 `--enable-discovery` 与 `--dedup`）；`--drafts-dir` 按 UID 覆盖快照现译（沿用同组过滤参数），默认跳过空译（`--include-empty-drafts` 可保留）。完成二审并复跑 QA 通过后，另行导出本地初稿：
 
 ```powershell
 python -B .\tools\mt\build_web_packs.py @sourceArgs --mode audit --target-stages 1 --limit-items 80 `
@@ -144,7 +146,7 @@ python -B .\tools\mt\qa_check.py @qaArgs --export-pz "$work/export" --export-sta
 - `--announcements` 接收单页 ParaTranz JSON 或 Markdown，优先于指南并独立封签；可重复 `--extra-terms`（官方术语及别名优先）；未传 `--style-guide` 时默认附通用中文底线（`--polish-baseline`/`--no-polish-baseline` 可开关）。切包同时在 `index.json` 输出 `input_breakdown` 估算占比，遇 `W_CONTEXT_BLOAT`（`context` 超原文 1.5 倍且 ≥500 字）或 `W_CONTEXT_HTML`（含 HTML 排版代码）仅温和提醒不阻断：误打包可清洗或加 `--omit-context` 重切，确属必要语境则说明成本后继续。
 - `--dedup` 跨包标 `dup_of`，每条仍输出各自 UID；需统一复用时第 5 步加 `--propagate-dups`，缺主条拒绝导出。
 - 译文默认返回 `{"<uid>":"<译文>"}`；`--enable-discovery` 改用 `{"translations":{"<uid>":"<译文>"},"discovered_terms":[{"en":"...","zh":"...","type":"proper_noun|character_quirk","note":"..."}]}`。
-- `--mode audit` 采用稀疏二审协议：`{"checked_count":25,"findings":[{"uid":"<uid>","severity":"must_fix|polish","category":"mistranslation|omission|term|tone|punctuation|format|truncation","issue":"...","suggestion":"..."}]}`，落盘自动按标准五字段裁剪。
+- `--mode audit` 采用稀疏二审协议：`{"checked_count":25,"findings":[{"uid":"<uid>","severity":"must_fix|polish","category":"mistranslation|omission|term|tone|punctuation|format|truncation","issue":"...","suggestion":"<可直接替换的完整建议译文，拿不准可留空>"}]}`，落盘自动按标准五字段裁剪。
 
 ## API 执行边界与续跑
 

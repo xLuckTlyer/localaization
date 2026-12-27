@@ -1,6 +1,6 @@
 # AI 辅助翻译防漂移知识卡（v1.8）
 
-按症状查找。完整顺序见 [S3](../skills/s3-ai-translate-and-qa.md)，参数、样例与输入格式见 [MT 工具说明](../tools/mt/README.md)。
+按症状查找。完整顺序见 [S3](../skills/s3-ai-translate-and-qa.md)，参数与输入格式见 [MT 工具说明](../tools/mt/README.md)；写手侧读[写手基线](translation-craft-and-polish.md)，审校侧读[独立审校与排雷清单](translation-audit-checklist.md)。
 
 ## 1. 旧译看着整齐，却和项目规范冲突
 
@@ -20,8 +20,8 @@
 
 - **适用条件**：从大量已校译文归纳风格，或需比较不同模型的试校质量。
 - **已知死路**：整库塞进上下文，看到目标词条再改规则；让只抽过事件文本的模型规定菜单写法。
-- **造轮子做法**：阶段 A 用 `extract_style_samples.py` 分层去重，保留 `samples.meta.json`；指南只写样本能支持的规则和译例，注明覆盖空白。阶段 B 另开上下文，切包时记录 `style_guide_sha256`。换模型不得在已看过题目的会话里回改指南。
-- **通关断言**：所有包使用同一份已锁指南，`guide_audit.ok=true`。脚本只能识别部分数字 ID；短 ID、非数字键、重复原文和未写明来源的例句仍须人工交叉核对。泄题则重做盲测。
+- **造轮子做法**：阶段 A 用 `extract_style_samples.py` 分层去重，保留 `samples.meta.json`；对照[写手基线](translation-craft-and-polish.md)，指南只写明确写法、真实示范译例、术语与硬格式（不把长串排雷清单倒进翻译提示词），注明覆盖空白。阶段 B 另开上下文，切包时记录 `style_guide_sha256`。换模型不得在已看过题目的会话里回改指南。
+- **通关断言**：新项目或新大语料（≥200–300 条或二/三档）须先过**开跑闸**（指南、核心专名三关候选与 10–20 条种子译例经人工确认锁定；外部 API 与多代理/子代理同受约束）才准切试点包；所有包使用同一份已锁指南，`guide_audit.ok=true`。脚本只能识别部分数字 ID；短 ID、非数字键、重复原文和未写明来源的例句仍须人工交叉核对。泄题则重做盲测。
 
 ## 4. 官方术语表没有某个地名，角色口吻也不稳定
 
@@ -62,12 +62,12 @@
 
 - **适用条件**：比较原译和试校稿，或确定能否扩大用量、导入平台。
 - **已知死路**：只对其中一边开严格换行；把改写条数当成人工必改数；只看进程退出码就导出。
-- **造轮子做法**：同次运行 `qa_check.py --strict-newline --compare-baseline --audit-guide guide.md --samples-meta samples.meta.json --render-diff diff.md`，按工具说明补齐包目录、译文目录和报告路径。对照 `options`，逐项核对占位符和标签的多重集合、实际换行、`<br>`、数字、英文残留、强调和标点。人工盲看人物关系、动作方向、截断和语气。
-- **通关断言**：包齐、新稿零硬错、指南审计通过、警告均有处理结论。50–100 条盲审中，实词或句意必改率目标 ≤10%，上限 20%；超限先归类、修订、换题复测。获准导出后还须独立核对导入结构或引擎显示。
+- **造轮子做法**：试点包与全量包输出目录物理分离。试校同次运行 `qa_check.py --strict-newline --compare-baseline --audit-guide guide.md --samples-meta samples.meta.json --render-diff diff.md`，补齐包目录、译文目录和报告路径（初译无基线时不跑对比）。独立二审另开干净上下文并改读[审校排雷清单](translation-audit-checklist.md)，优先直接给可替换整句（拿不准留空标待人裁）；大批（≥50 条）报 0 问题视为异常信号须人工抽查防敷衍。
+- **通关断言**：包齐、新稿零硬错、指南审计通过、警告均有处理结论。新项目/大语料须过**扩量闸**（人工完整目视 50–100 条试点对照并放行后才准切全量包）；50–100 条盲审中，实词或句意必改率目标 ≤10%，上限 20%；超限先归类、修订、换题复测。获准导出后还须独立核对导入结构或引擎显示。
 
 ## 10. 全库精检与纯中文剧本顺读闭环（v1.8）
 
 - **适用条件**：全量译文已过 `qa_check.py` 硬门禁，需低成本全库精检隐性缺陷与无英文干扰的纯中文剧本顺读精修。
 - **已知死路**：靠扩抽检覆盖万行语料；**纯中文盲读候选严禁不经双语/原生语（及必要代码契约）核真直接回写**——典型误伤含引擎路由前缀、跨非连续 ID 相邻脑补、分级体系术语撞车、抹平方言/刻意变体与破脚本契约；非英语原生作品单靠纯中文盲读易漏原语偏差，须原语主动介入。
-- **造轮子做法**：先跑 `style_lint.py`（剥 `<i>` 舞台旁白后再检角色禁词/敬称，覆盖译腔、错字异体、跨片专名漂移且带 Pass C 降噪与最长 span 去重，可选 `--worldview non-cn`）；配合 `qa_check.py` 查 `W_IME_PINYIN_LEAK`、`W_NUM_WORD_DROPPED`、`W_NON_LATIN_RESIDUAL`、`W_ZERO_CJK_TRANSLATION`、孤立 `\r` 容忍与 `--ignore-bracket-labels`。再按章跑 `render_script.py export`（v2 `clean` 零噪音剧本、连续选项合头）产出稀疏补丁，经 `render_script.py enrich-patch` 挂多语原稿与上下文独立核真，最后 `apply --patch`（旧值断言与锁定前缀防篡改）安全回写。
-- **通关断言**：`style_lint.py` 实锤译腔与专名漂移清零；`render_script.py` 未改项无损往返，篡改前缀或旧值漂移 fail-closed 拦截；盲读修订全留双语/原生语核真记录，零路由回归。
+- **造轮子做法**：先跑 `style_lint.py`（剥 `<i>` 舞台旁白后再检角色禁词/敬称，覆盖译腔、错字异体、跨片专名漂移且带 Pass C 降噪与最长 span 去重，可选 `--worldview non-cn`）；配合 `qa_check.py` 查 `W_IME_PINYIN_LEAK`、`W_NUM_WORD_DROPPED`、`W_NON_LATIN_RESIDUAL`、`W_ZERO_CJK_TRANSLATION`、孤立 `\r` 容忍与 `--ignore-bracket-labels`。再按章跑 `render_script.py export`（v2 `clean` 零噪音剧本、连续选项合头）产出稀疏补丁，经 `render_script.py enrich-patch` 挂多语原稿与上下文独立核真（非英语原生作品须主动传 `--extra-lang` 引入原语核查）。合稿归并裁决为单份无冲突补丁，经 `apply --patch --out <新版本目录> --render-review <复核单> --dry-run` 人眼目视确认后再落盘，**严禁对已冻结版本目录（`v1`→`v2`…）使用 `--in-place`**，合稿后对新目录重跑确定性 `qa_check.py`。
+- **通关断言**：`style_lint.py` 实锤译腔与专名漂移清零；`render_script.py` 未改项无损往返，篡改前缀或旧值漂移 fail-closed 拦截；盲读修订全留双语/原生语核真记录与改动复核单，新版本目录 QA 复测零回归。
