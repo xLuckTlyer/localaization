@@ -23,6 +23,7 @@ jobs:
         with:
           python-version: '3.12'
           cache: 'pip'
+          cache-dependency-path: 'tools/release/build_env/requirements-build.txt'
 
       - name: Install optional developer test dependencies
         shell: pwsh

@@ -7,7 +7,6 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1 -Suite Hygiene,MT
 #>
 param(
-    [ValidateSet('All', 'Hygiene', 'MT', 'Font', 'Playtest', 'Recipes', 'ParaTranz', 'Release')]
     [string[]]$Suite = @('All'),
     [string]$Python = 'python'
 )
@@ -15,9 +14,26 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$validSuites = @('All', 'Hygiene', 'MT', 'Font', 'Playtest', 'Recipes', 'ParaTranz', 'Release')
+$normalizedSuites = New-Object System.Collections.Generic.List[string]
+foreach ($entry in $Suite) {
+    foreach ($token in ($entry -split ',')) {
+        $trimmed = $token.Trim()
+        if (-not $trimmed) { continue }
+        $matched = $validSuites | Where-Object { $_ -ieq $trimmed } | Select-Object -First 1
+        if (-not $matched) {
+            throw "无效的测试套件名称 '$trimmed'，可选值：$($validSuites -join ', ')"
+        }
+        $normalizedSuites.Add($matched)
+    }
+}
+if ($normalizedSuites.Count -eq 0) {
+    $normalizedSuites.Add('All')
+}
+
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $psExe = (Get-Process -Id $PID).Path
-$runAll = $Suite -contains 'All'
+$runAll = $normalizedSuites -contains 'All'
 
 $cases = @(
     @{ Group = 'Hygiene';   Name = 'repo_hygiene';        Kind = 'py';  Args = @('-B', 'tests/test_repo_hygiene.py') },
@@ -34,9 +50,9 @@ $cases = @(
     @{ Group = 'Release';   Name = 'patch_kit';           Kind = 'ps1'; Args = @('tools/release/tests/Test-PatchKit.ps1') }
 )
 
-$selected = @($cases | Where-Object { $runAll -or ($Suite -contains $_.Group) })
+$selected = @($cases | Where-Object { $runAll -or ($normalizedSuites -contains $_.Group) })
 if ($selected.Count -eq 0) {
-    throw "未匹配到任何测试套件：$($Suite -join ', ')"
+    throw "未匹配到任何测试套件：$($normalizedSuites -join ', ')"
 }
 
 $results = New-Object System.Collections.Generic.List[object]
