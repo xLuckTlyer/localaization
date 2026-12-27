@@ -1,6 +1,7 @@
 # LocaLaization｜本地化来
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/xLuckTlyer/localaization/actions/workflows/ci.yml/badge.svg)](https://github.com/xLuckTlyer/localaization/actions/workflows/ci.yml)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B%20%E6%A0%B8%E5%BF%83%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93-green.svg)](tools/mt/README.md)
 [![Workflow](https://img.shields.io/badge/Workflow-Agent--First%20%E5%85%AD%E9%98%B6%E6%AE%B5-orange.svg)](AGENTS.md)
 
@@ -110,7 +111,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1 -Su
 
 ## 参与贡献与开源许可
 
-欢迎通过 Issue 或 PR 补充引擎排雷卡、修复边界或改进提示流；提交前请通过上方离线自测且不含商业素材或凭据。原创文档、脚本与虚构样例采用 **[MIT License](LICENSE)**，第三方素材与译文遵循各自授权（见 [数据与隐私边界](LOCALIZATION_POLICY.md)）。
+欢迎通过 Issue 或 PR 补充引擎排雷卡、修复边界或改进提示流（详见[贡献指南](CONTRIBUTING.md)与[更新日志](CHANGELOG.md)）；提交前请通过上方离线自测且不含商业素材或凭据。原创文档、脚本与虚构样例采用 **[MIT License](LICENSE)**，第三方素材与译文遵循各自授权（见 [数据与隐私边界](LOCALIZATION_POLICY.md)）。
 
 ## 致谢与延伸参考
 
