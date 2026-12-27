@@ -1,7 +1,7 @@
 # AI 辅助翻译与定点试校工具套件 v1.8
 
-本目录提供零第三方依赖、默认离线的脚本工具（仅 API 执行器可显式联网），用于把 ParaTranz 导出的词条与术语表串成**防跑偏、可审计**的翻译与审校闭环：
-**① 公告与快照盘点 → ② 预扫、隔离结果 → ③ 阶段 A 盲抽定稿指南（过开跑闸），阶段 B 试点/全量分目录切包 → ④ 翻译或试校（试点过扩量闸再扩全量） → ⑤ 同口径 QA、全语料风格精检、纯中文剧本审读/补丁核真与新版本目录回写（禁对冻结目录 `--in-place`）、独立二审与导出**。
+这套工具用 Python 标准库处理本地词条和术语表，默认离线。模型 API 只有在显式执行时才联网。无需实际项目即可[离线试跑](../../examples/README.md)。
+**① 公告与快照盘点 → ② 预扫、隔离结果 → ③ 阶段 A 盲抽定稿指南（过开跑闸），阶段 B 试点/全量分目录切包 → ④ 翻译或试校（试点过扩量闸再扩全量） → ⑤ 同口径 QA、独立二审与剧本核真、人工裁决、另存新版后复检与导出**。
 
 首次操作先读 [S3 操作流程](../../skills/s3-ai-translate-and-qa.md)（写手侧读[写手基线](../../knowledge/translation-craft-and-polish.md)，审校侧读[独立审校与排雷清单](../../knowledge/translation-audit-checklist.md)）。出现术语漂移、重复句误覆盖或复测失真时，查[防漂移知识卡](../../knowledge/ai-mt-anti-drift.md)。
 
@@ -28,7 +28,7 @@
 
 ## 从仓库根目录操作（PowerShell、Python 3.10+ 标准库）
 
-示例用一轮英译简中试校。把 `local_work` 换成本机不公开的工作目录，每轮新建子目录，命令加 `python -B` 避免残留字节码。仅跑离线单测可执行：
+下列命令按顺序分段执行，示例是一轮英译简中试校。把 `local_work` 换成本机不公开的工作目录，每轮新建子目录，命令加 `python -B` 避免残留字节码。仅跑离线单测可执行：
 
 ```powershell
 python -B .\tools\mt\test_mt_tools.py
@@ -71,72 +71,102 @@ python -B .\tools\mt\extract_style_samples.py @sourceArgs --min-stage 5 `
   --max-samples 60 --max-words 9000 --out "$work/samples.md"
 ```
 
-将公告与 `samples.md` 交给未接触待校内容的译者或模型，对照[写手基线](../../knowledge/translation-craft-and-polish.md)定稿 `$work/guide.md`（不倒灌长串排雷清单），连同核心专名候选与种子译例经人工确认锁定（完成**开跑闸**），并与 `samples.meta.json` 一并封存；切包后严禁回改指南。确认重复原文可统一复用时保留 `--dedup` 与第 5 步 `--propagate-dups`；可选 `--reference-card` 挂自定义次级参考卡。
+将公告与 `samples.md` 交给未接触待校内容的译者或模型，对照[写手基线](../../knowledge/translation-craft-and-polish.md)定稿 `$work/guide.md`，不把审校清单塞进写作提示词。没有可靠已校样本时跳过抽样，改用[冷启动模板](../../templates/STYLE_GUIDE_TEMPLATE.md)，后面删去 `--samples-meta` 及其参数。
+
+**开跑前停在这里**：新项目或大语料先请人确认指南、核心专名候选和 10–20 条种子译例，确认后再切试点包。指南定稿后不能根据待校内容回改。按盘点结果在 `$scope` 加 `--file-filter`、`--key-filter` 选完整事件；初译改用 `--mode translate` 和阶段 `0`。下例假设同文同义可复用，否则删去 `--dedup` 和后续所有 `--propagate-dups`。
 
 ```powershell
-python -B .\tools\mt\build_web_packs.py @sourceArgs --style-guide "$work/guide.md" `
-  --announcements "$pz/announcements.json" --extra-terms "$work/scan/provisional_terms.json" `
-  --voices "$work/character_voices.json" --mode review --target-stages 1 `
-  --max-items 30 --max-words 2500 --limit-items 80 --dedup --enable-discovery `
-  --out-dir "$work/pilot_packs"
+$scope = @('--target-stages', '1', '--limit-items', '80')
+$rules = @('--style-guide', "$work/guide.md", '--announcements', "$pz/announcements.json",
+           '--extra-terms', "$work/scan/provisional_terms.json", '--voices', "$work/character_voices.json")
+python -B .\tools\mt\build_web_packs.py @sourceArgs @scope @rules --mode review `
+  --max-items 30 --max-words 2500 --dedup --enable-discovery --out-dir "$work/pilot_packs"
 ```
-
-按盘点结果配合 `--file-filter`、`--key-filter` 选完整事件；初译改用 `--mode translate --target-stages 0`。**试点包与全量包目录必须物理分离**；50–100 条试点经人工完整对照过目放行（通过**扩量闸**）后，再另建全量包目录并移除 `--limit-items`。
 
 ### 4. 处理同一轮包（网页工作台或 API）
 
-- **人工或网页端**：用 [离线工作台](web_workbench.html) 打开 `pack_001.json` 复制提示词，贴回 JSON 修复错误后下载为 `$work/run/pack_001_out.json`（工作台不联网，粘贴到外部服务仍属外发）。
-- **API**：默认零联网预演；确认模型、外发范围与费用后才可将 `--dry-run` 改为 `--execute`。
+- **人工或网页端**：用[离线工作台](web_workbench.html)打开 `$work/pilot_packs/pack_001.json`，贴回 JSON 校验后下载为 `$work/v1_out/pack_001_out.json`，其余包同样处理。工作台不联网，粘贴到外部服务仍属外发。
+- **API**：以下命令只预演，不联网也不产生交稿。确认模型、外发范围与费用后才可将 `--dry-run` 改为 `--execute`。检查各包结果文件齐全再继续。
 
 ```powershell
-python -B .\tools\mt\run_mt_api.py --packs-dir "$work/packs" --out-dir "$work/run" `
+python -B .\tools\mt\run_mt_api.py --packs-dir "$work/pilot_packs" --out-dir "$work/v1_out" `
   --provider openai --terms "$pz/terms*.json" --strict-newline --dry-run
 ```
 
-### 5. 同口径 QA、风格精检、剧本核真、二审与导出
+### 5. 对照、独立二审与合稿
+
+#### 先看完整试点，不只看变化的句子
 
 ```powershell
-$qaArgs = @(
-  '--packs-dir', "$work/packs", '--trans-dir', "$work/run", '--strict-newline',
-  '--propagate-dups', '--audit-guide', "$work/guide.md", '--samples-meta', "$work/samples.meta.json",
-  '--compare-baseline', '--render-diff', "$work/diff.md", '--report', "$work/qa.json"
-)
-python -B .\tools\mt\qa_check.py @qaArgs
+$qaArgs = @('--packs-dir', "$work/pilot_packs", '--strict-newline', '--propagate-dups',
+            '--audit-guide', "$work/guide.md", '--strict-guide', '--samples-meta', "$work/samples.meta.json")
+python -B .\tools\mt\qa_check.py @qaArgs --trans-dir "$work/v1_out" `
+  --compare-baseline --render-diff "$work/diff.md" --report "$work/qa_v1.json"
 ```
 
-初译无现译时移除 `--compare-baseline` 与 `--render-diff`；遇可译非 BBCode 方括号标签可按需加 `--ignore-bracket-labels`。要求包数齐全、`overall_gate` 为 `PASS`、`guide_audit.ok` 为真（不要用 `--allow-partial` 放行整轮）。
+试校对照保留真实原译，照抄原文的现译只从写手提示中隐藏。`diff.md` 的文本变化率不是人工认定的必改率。**初译**去掉 `--compare-baseline` 和 `--render-diff` 及输出路径，另用 `python -B .\tools\mt\render_script.py export --packs-dir "$work/pilot_packs" --trans-dir "$work/v1_out" --include-source --out "$work/pilot.md"` 展示完整对照。方括号确为可译选项时，才在 `$qaArgs` 加 `--ignore-bracket-labels`。
 
-#### 全语料风格精检与纯中文剧本审读/核真（v1.8）
+要求包数齐全、`overall_gate=PASS` 且 `guide_audit.ok=true`。逐条核对告警，不能用 `--allow-partial` 放行整轮。**扩量前**：50–100 条试点须经人完整过目并明确放行，再另建工作目录和全量包目录、沿用锁定指南并按正式范围调整 `$scope`，不要复用试点输出。
+
+#### 独立二审：建议不是补丁
+
+换干净上下文，按[独立审校清单](../../knowledge/translation-audit-checklist.md)审同一版交稿。`--drafts-dir` 按 UID 读取 `v1_out`，切包沿用原范围和指南。核对“初稿覆盖”条数；若显示“沿用快照”，先确认是否漏了交稿。默认跳过空译，按需加 `--include-empty-drafts`。
 
 ```powershell
-# A. 全语料确定性风格精检（非中式语境可加 --worldview non-cn）
-python -B .\tools\mt\style_lint.py --packs-dir "$work/packs" --trans-dir "$work/run" `
-  --voices "$work/character_voices.json" --terms "$pz/terms*.json" `
-  --worldview non-cn --report "$work/style_lint.json" --render-md "$work/style_lint.md"
+python -B .\tools\mt\build_web_packs.py @sourceArgs @scope @rules --mode audit `
+  --drafts-dir "$work/v1_out" --out-dir "$work/audit_packs"
+python -B .\tools\mt\run_mt_api.py --packs-dir "$work/audit_packs" --out-dir "$work/audit" --dry-run
+```
 
-# B. 纯中文 clean v2 剧本导出 -> 补丁双语/原语核真富化 -> 新版本目录安全回写
-#    注意：纯中文盲读候选须经双语/原生语核真后再回写；严禁对已冻结版本目录（v1/v2/...）使用 --in-place，
-#    先 --dry-run 人眼核对 patch_review.md 后再落盘到新目录并重跑 qa_check.py
-python -B .\tools\mt\render_script.py export --packs-dir "$work/packs" --trans-dir "$work/v1_out" `
+上面的预演不会生成审校意见。先用工作台或已获准的 API 取得各包的 `$work/audit/pack_*_audit.json`，再汇总：
+
+```powershell
+python -B .\tools\mt\qa_check.py --packs-dir "$work/audit_packs" --audit-dir "$work/audit"
+```
+
+查看 `audit/audit_report.md` 的必改与可选润色。格式通过不代表已采纳。拿不准的条目留待裁决；单包或累计 ≥50 条零发现时抽查原文和现译。
+
+#### 核对上下文，裁决后另建新版
+
+```powershell
+$styleArgs = @('--packs-dir', "$work/pilot_packs", '--voices', "$work/character_voices.json",
+               '--terms', "$pz/terms*.json", '--worldview', 'non-cn')
+python -B .\tools\mt\style_lint.py @styleArgs --trans-dir "$work/v1_out" `
+  --report "$work/style_v1.json" --render-md "$work/style_v1.md"
+python -B .\tools\mt\render_script.py export --packs-dir "$work/pilot_packs" --trans-dir "$work/v1_out" `
   --speaker-map "$work/character_voices.json" --out "$work/review_script.md"
+```
+
+`non-cn` 仅用于非中式语境。无角色卡时移除 `--voices`、`--speaker-map` 和对应路径。纯中文顺读产生的候选补丁要核对双语，不能直接应用。原作不是英语时还要核对原语，以下以法语为例；没有候选补丁就跳过这条命令。
+
+```powershell
 python -B .\tools\mt\render_script.py enrich-patch --patch "$work/ai_patch.json" `
   --manifest "$work/review_script.manifest.json" --extra-lang "fr=$work/fr.json" `
   --context-window 2 --out "$work/enriched_patch.json" --render-md "$work/enriched_patch.md"
-python -B .\tools\mt\render_script.py apply --patch "$work/ai_patch.json" `
-  --manifest "$work/review_script.manifest.json" --target "$work/v1_out" `
-  --out "$work/v2_out" --propagate-dups --render-review "$work/patch_review.md" --dry-run
 ```
 
-#### 独立二审与本地导出
-
-审校口径见[独立审校与排雷清单](../../knowledge/translation-audit-checklist.md)（与写手基线分离）。`--mode audit` 只报必改与高价值润色（自动忽略 `--enable-discovery` 与 `--dedup`）；`--drafts-dir` 按 UID 覆盖快照现译（沿用同组过滤参数），默认跳过空译（`--include-empty-drafts` 可保留）。完成二审并复跑 QA 通过后，另行导出本地初稿：
+只将核真后采纳的项归并为 `verified_patch.json`（[格式示例](../../examples/accepted.json)），记录未采纳和待裁决的理由。先看预演：
 
 ```powershell
-python -B .\tools\mt\build_web_packs.py @sourceArgs --mode audit --target-stages 1 --limit-items 80 `
-  --style-guide "$work/guide.md" --announcements "$pz/announcements.json" --drafts-dir "$work/run" --out-dir "$work/audit_packs"
-python -B .\tools\mt\run_mt_api.py --packs-dir "$work/audit_packs" --out-dir "$work/audit" --dry-run
-python -B .\tools\mt\qa_check.py --packs-dir "$work/audit_packs" --audit-dir "$work/audit"
-python -B .\tools\mt\qa_check.py @qaArgs --export-pz "$work/export" --export-stage 1
+$applyArgs = @('apply', '--patch', "$work/verified_patch.json", '--manifest', "$work/review_script.manifest.json",
+               '--target', "$work/v1_out", '--out', "$work/v2_out", '--propagate-dups')
+python -B .\tools\mt\render_script.py @applyArgs --dry-run --render-review "$work/planned.md"
+```
+
+目视核对 `planned.md` 后再执行下列命令。冻结版本严禁 `--in-place`。写入失败或回读不一致时停下，不把预演当实改。核对本次生成的 `applied.md` 后复检新版：
+
+```powershell
+python -B .\tools\mt\render_script.py @applyArgs --render-review "$work/applied.md"
+if ($LASTEXITCODE) { throw '合稿未成功，请检查输出。' }
+python -B .\tools\mt\qa_check.py @qaArgs --trans-dir "$work/v2_out" --report "$work/qa_v2.json"
+python -B .\tools\mt\style_lint.py @styleArgs --trans-dir "$work/v2_out" --report "$work/style_v2.json"
+```
+
+仅在复检和人审通过后导出本地文件。没有采纳项就不生成空补丁，直接使用已复核的 `v1_out`。以下以已合稿的 `v2_out` 为例，不会上传：
+
+```powershell
+python -B .\tools\mt\qa_check.py @qaArgs --trans-dir "$work/v2_out" --report "$work/qa_export.json" `
+  --export-pz "$work/export" --export-stage 1
 ```
 
 ## 预扫、切包与回复协议

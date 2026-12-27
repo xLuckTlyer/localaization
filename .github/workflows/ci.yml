@@ -39,12 +39,6 @@ jobs:
         run: |
           pwsh -NoProfile -File .\tests\Run-AllTests.ps1
 
-      - name: Smoke-test 5-minute examples walkthrough
+      - name: Replay offline review and verify the applied changes
         shell: pwsh
-        run: |
-          python -B .\tools\mt\inspect_pz_snapshot.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json
-          python -B .\tools\mt\extract_style_samples.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --out .\work_smoke\style_extract_prompt.md
-          python -B .\tools\mt\build_web_packs.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --style-guide .\examples\sample_style_guide.md --out-dir .\work_smoke\packs
-          python -B .\tools\mt\style_lint.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --worldview non-cn --report .\work_smoke\style_lint.json --render-md .\work_smoke\style_lint.md
-          python -B .\tools\mt\render_script.py export --strings .\examples\sample_strings.json --out .\work_smoke\review_script.md
-          Remove-Item -Recurse -Force .\work_smoke
+        run: python -B .\examples\run_demo.py

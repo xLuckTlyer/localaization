@@ -491,6 +491,12 @@ def mark_duplicates(items: list[dict[str, Any]]) -> None:
             item["dup_of"] = uid
 
 
+def draft_hint(item: dict[str, Any]) -> str:
+    # 照抄原文不作为译法提示；切包里的真实现译仍供 QA 比较。
+    draft = item.get("existing_translation") or ""
+    return "" if draft.strip() == item["original"].strip() else draft
+
+
 def build_prompt_texts(
     pack_id: str,
     items: list[dict[str, Any]],
@@ -534,7 +540,7 @@ def build_prompt_texts(
             "1. 逐条对照 `original` 与 `existing_translation`（现译），结合 `file`、`key`、`context` 及角色声音判断语境。原文相同的条目也须分别检查。",
             "2. `must_fix`（必改）：错译、漏译、人物关系或归属译反、动作方向或否定颠倒、数字错误、硬术语不符、明确违反项目规范、占位符或标签损坏、换行丢失、文本截断等硬伤。",
             "3. `polish`（可选润色）：语义正确但有明显翻译腔、语序生硬或无意重复。保留有意的口吻和重复，不因个人偏好改写准确自然的表达。",
-            "4. `findings` 每项仅含五个字符串字段：`uid`（本批原样字符串）、`severity`（must_fix 或 polish）、`category`（mistranslation、omission、term、tone、punctuation、format、truncation 之一）、`issue`（非空，说明具体问题和依据）、`suggestion`（最小修改建议）。",
+            "4. `findings` 每项仅含五个字符串字段：`uid`（本批原样字符串）、`severity`（must_fix 或 polish）、`category`（mistranslation、omission、term、tone、punctuation、format、truncation 之一）、`issue`（非空，说明具体问题和依据）、`suggestion`（优先给可直接替换的完整译文，保留标签、占位符和换行；拿不准时填空字符串，在 issue 写明待人裁的疑点）。",
             "5. 不输出完整译文表、额外字段或 JSON 之外的说明。",
         ]
     elif mode == "review":
@@ -544,7 +550,7 @@ def build_prompt_texts(
             "### 审校输出协议（硬规则，务必严格遵守）",
             output_rule,
             "2. 必须包含下方全部 `uid`，**不可遗漏、不可合并、不可改写 `uid`**。",
-            "3. 逐条对照 `original`（原文）、`key`（条目角色/事件归属，如有）与 `existing_draft`（现译）：",
+            "3. 逐条对照 `original`（原文）、`key`（条目角色/事件归属，如有）与 `existing_draft`（现译；缺失时据原文翻译）：",
             "   - **重点排查硬伤与隐蔽语义错误**：术语不一致、人物关系/物主归属译反、动作方向/主被动/否定词弄反、漏译、同条内多次出现的专名漏统一、原文疑似截断、段落空行丢失或残余英文直引号。",
             "   - **克制改写**：现译已准确自然、符合风格指南与项目既有译名习惯时，**直接原样保留**，严禁为改而改；未进术语表的机构、地名或称号（如当局、教会、行会等），若现译已是通顺准确的常见译法，严禁凭个人偏好擅自替换。",
             "4. 原文中的所有占位符与富文本标签（如 `{0}`、`%var%`、`%s`、`<<Image:...>>`、`<color=...>`、`<i>`、`<br>`、`[tag]`、`\\n` 换行空行，以及成对 `/斜体/`、`*强调*` 格式）**必须原样保留且数量完全一致**。",
@@ -608,8 +614,8 @@ def build_prompt_texts(
             entry["preserve_marks"] = it["marks"]
         if mode == "audit":
             entry["existing_translation"] = it["existing_translation"]
-        elif (mode == "review" or include_draft_hint) and it.get("existing_translation"):
-            entry["existing_draft"] = it["existing_translation"]
+        elif (mode == "review" or include_draft_hint) and (hint := draft_hint(it)):
+            entry["existing_draft"] = hint
         payload_items.append(entry)
 
     body_lines.append("### 待处理条目（JSON）")
@@ -671,7 +677,7 @@ def compute_chunk_breakdown(
     if mode == "audit":
         draft_text = "\n".join(str(it.get("existing_translation") or "") for it in chunk)
     elif mode == "review" or include_draft_hint:
-        draft_text = "\n".join(str(it.get("existing_translation") or "") for it in chunk if it.get("existing_translation"))
+        draft_text = "\n".join(hint for it in chunk if (hint := draft_hint(it)))
     else:
         draft_text = ""
     marks_text = "\n".join(json.dumps(it["marks"], ensure_ascii=False) for it in chunk if it.get("marks"))
@@ -925,12 +931,9 @@ def main() -> int:
         if key_re and not key_re.search(key_str):
             continue
         existing_trans = str(row.get("translation") or "")
-        if args.mode == "audit":
-            if not args.include_empty_drafts and not existing_trans.strip():
-                skipped_empty_drafts += 1
-                continue
-        elif existing_trans.strip() == orig.strip():
-            existing_trans = ""
+        if args.mode == "audit" and not args.include_empty_drafts and not existing_trans.strip():
+            skipped_empty_drafts += 1
+            continue
         filtered.append(
             {
                 "uid": uid,

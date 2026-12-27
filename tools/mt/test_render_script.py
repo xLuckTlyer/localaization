@@ -415,6 +415,30 @@ class TestRenderScriptV2(unittest.TestCase):
         self.run_cli("apply", "--script", md, "--manifest", mf, "--target", src, "--out", out_same)
         self.assertEqual(self.sha256_file(out_same), self.sha256_file(src))
 
+    def test_failed_output_does_not_publish_a_success_card(self) -> None:
+        src = self.save("source.json", [{"id": 1, "original": "Wait.", "translation": "稍等。"}])
+        self.run_cli("export", "--strings", src, "--out", self.root / "review.md")
+        patch = self.save("fix.json", [{"uid": "1", "new": "等等。"}])
+        blocked = self.save("not_a_directory", "occupied")
+        card = self.root / "actual.md"
+        self.run_cli("apply", "--patch", patch, "--manifest", self.root / "review.manifest.json",
+                     "--target", src, "--out", blocked / "v2.json", "--render-review", card, expected=1)
+        self.assertFalse(card.exists())
+        self.assertEqual(self.load(src)[0]["translation"], "稍等。")
+
+    def test_review_card_requires_matching_result_directory(self) -> None:
+        src = self.save("source.json", [{"id": 1, "original": "Wait.", "translation": "稍等。"}])
+        self.run_cli("export", "--strings", src, "--out", self.root / "review.md")
+        self.save("v1/pack_001_out.json", {"1": "稍等。"})
+        self.save("v2/pack_002_out.json", {"2": "上一轮残留"})
+        patch = self.save("fix.json", [{"uid": "1", "new": "等等。"}])
+        card = self.root / "actual.md"
+        result = self.run_cli("apply", "--patch", patch, "--manifest", self.root / "review.manifest.json",
+                              "--target", self.root / "v1", "--out", self.root / "v2",
+                              "--render-review", card, expected=2)
+        self.assertIn("回读", result.stderr)
+        self.assertFalse(card.exists())
+
     def test_patch_mode_formats_assertions_guards_and_review_card(self) -> None:
         rows = [
             {"uid": "p1", "key": "k1", "file": "f.json", "speaker": "Alice", "original": "Good morning.", "translation": "早安。"},
@@ -451,6 +475,7 @@ class TestRenderScriptV2(unittest.TestCase):
             "--target", src, "--dry-run", "--render-review", review_dry,
         )
         review_text = review_dry.read_text(encoding="utf-8")
+        self.assertIn("拟改动条数：2", review_text)
         self.assertIn("[001]", review_text)
         self.assertIn("`p1`", review_text)
         self.assertIn("Good morning.", review_text)
@@ -474,6 +499,7 @@ class TestRenderScriptV2(unittest.TestCase):
             )
             self.assertEqual(self.load(out_w)[0]["translation"], "晨安。")
             self.assertIn(f"via {wrapper_key}", rev_md.read_text(encoding="utf-8"))
+            self.assertIn("已回读核对", rev_md.read_text(encoding="utf-8"))
 
         # 3. old 不匹配 fail-closed（退出码 2）
         p_bad_old = self.save("bad_old.json", [{"id": "001", "old": "幻觉旧值", "new": "新值"}])

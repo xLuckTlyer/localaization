@@ -1,22 +1,28 @@
-# 5 分钟离线体验样例（v1.8）
+# 离线回放：3 项审校建议，为什么只改了 2 条？
 
-本目录提供虚构奇幻探索 RPG《荒原商路》的脱敏最小样例（[sample_strings.json](sample_strings.json)、[sample_terms.json](sample_terms.json)、[sample_style_guide.md](sample_style_guide.md)），无需游戏、ParaTranz 账号或联网即可在仓库根目录跑通 MT v1.8 核心闭环（临时产物落入已忽略的 `work_demo/`）：
+这是虚构游戏《荒原商路》的教学样例。在仓库根目录用 Python 3.10+ 运行，无需账号、联网或额外依赖：
 
 ```powershell
-# 1. 只读盘点快照（各文件 × 阶段条数、英文照搬、换行与直引号）
-python -B .\tools\mt\inspect_pz_snapshot.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json
-
-# 2. 从已校成品（stage >= 5）抽样，生成风格指南提炼包与 .meta.json 盲测清单
-python -B .\tools\mt\extract_style_samples.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --out .\work_demo\style_extract_prompt.md
-
-# 3. 锁定风格指南后切批，动态注入命中术语并封签哈希
-python -B .\tools\mt\build_web_packs.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --style-guide .\examples\sample_style_guide.md --out-dir .\work_demo\packs
-
-# 4. v1.8 全库确定性风格精检（自动检出样例里的译腔与跨条术语漂移）
-python -B .\tools\mt\style_lint.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --worldview non-cn --report .\work_demo\style_lint.json --render-md .\work_demo\style_lint.md
-
-# 5. v1.8 导出零噪音纯中文剧本 + manifest（用于顺读审校与 enrich-patch 双语核真）
-python -B .\tools\mt\render_script.py export --strings .\examples\sample_strings.json --out .\work_demo\review_script.md
+python -B .\examples\run_demo.py
 ```
 
-完成后可双击打开离线工作台 [web_workbench.html](../tools/mt/web_workbench.html) 载入 `work_demo\packs\pack_001.json` 体验手工搬运与实时校验，或查看 `work_demo\style_lint.md`、`work_demo\review_script.md`；清理时直接删除 `work_demo\` 即可。完整五步流见 [S3 行动卡](../skills/s3-ai-translate-and-qa.md) 与 [MT 工具说明](../tools/mt/README.md)。
+[回放脚本](run_demo.py)用[快照](sample_strings.json)、[术语表](sample_terms.json)和[指南](sample_style_guide.md)切包。**交稿、审校意见和取舍是预设的**，不是模型现场翻译或人审。工具实际完成质检、生成对照、写入新目录及回读核对。重复运行会更新本机 `work_demo/` 下的示例输出，不改随仓输入。
+
+## 在 `work_demo/` 里依次打开
+
+| 先看什么 | 能核对什么 |
+|---|---|
+| `01_pilot.md` | 原文、快照现译与[第一版交稿](draft/pack_001_out.json)共 5 条。4 条文字不同，2005 原样保留。文字变化不等于必改。 |
+| `qa_v1.json` 和 `style_lint.md` | 第一版没有硬错误，但 2002 漏了地名里的“碱”；风格检查另提示 2004 的“进行检查”偏书面。 |
+| `audit/audit_report.md` | [预设二审](sample_audit.json)列出 1 项必改、2 项润色。此时没有改写任何译文。 |
+| `02_planned.md` → `03_applied.md` | 对照[采纳清单](accepted.json)：前者只预演，后者在写入 `v2/` 并回读一致后生成。两者都只列 2002 和 2004。 |
+| `04_final.md` | 逐条读原文与第二版译文。新版 `qa_v2.json` 为零错误、零告警，`style_v2.json` 没有风格提示。这些检查不能判断语义是否准确。 |
+| `export/` | 按游戏文件分组的本地 JSON，取自第二版，不是第一版。只演示导出，不会连接 ParaTranz。 |
+
+**为什么保留 2005？** 建议把“[检查折断的车轴，并定量分配余下的耀石]”缩成“[检查车轴，分配耀石]”，却丢了车轴已经折断、物资只剩一部分、还要定量分配三层信息。对照原文后保留原句。本例方括号里是玩家可读的选项，因此使用 `--ignore-bracket-labels`；不要把它套到脚本标签上。
+
+也可以打开[离线工作台](../tools/mt/web_workbench.html)，载入 `work_demo/audit_packs/pack_001.json` 并贴入预设二审，查看建议如何单独校验。试校提示词可打开 `work_demo/packs/pack_001.json` 查看；工作台默认把 2005 的英文方括号当成标记，样例的选项例外由命令行质检处理。
+
+## 换成真实项目
+
+这 5 条只演示怎么读报告，不是生产试点。按 [S3 行动卡](../skills/s3-ai-translate-and-qa.md)和[工具手册](../tools/mt/README.md)操作。新项目或大语料先由人确认指南、专名和种子译例，再切试点；看完 50–100 条完整对照并放行后，才另开目录扩量。独立审校要换干净上下文，建议先裁决再合稿。

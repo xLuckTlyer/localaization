@@ -432,8 +432,7 @@ def run(args: argparse.Namespace, transport: Transport, sleep_fn: Callable[[floa
         export_review(args.out_dir, locked, registry["conflicts"])
     if args.execute and audit_files:
         summary = qa_check.aggregate_audit(audit_files, args.out_dir, manifest["packs"])
-        print(f"audit passed={summary['passed_packs']}/{summary['total_packs']} checked_count={summary['checked_count']} "
-              f"must_fix={summary['must_fix']} polish={summary['polish']}")
+        print(qa_check.audit_status(summary))
         if summary["errors"]:
             failed = True
     return int(failed)

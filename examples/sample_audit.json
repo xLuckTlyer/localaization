@@ -1,0 +1,20 @@
+{
+  "checked_count": 5,
+  "findings": [
+    {
+      "uid": "2002", "severity": "must_fix", "category": "term",
+      "issue": "地名 Salt Wastes 的定译为「盐碱荒原」，此处漏了「碱」。",
+      "suggestion": "拿<color=#D9534F>{0}</color>银币买通哨站队长，或是冒险趁黄昏穿过盐碱荒原。"
+    },
+    {
+      "uid": "2004", "severity": "polish", "category": "tone",
+      "issue": "当面提醒队长，先叫人再说事。「进行检查」像书面报告。",
+      "suggestion": "<i>军需官眯眼打量裂开的车轴。</i>“队长，过盐碱荒原之前，咱们得先检查一下货车。”"
+    },
+    {
+      "uid": "2005", "severity": "polish", "category": "tone",
+      "issue": "选项可否缩短？",
+      "suggestion": "[检查车轴，分配耀石]"
+    }
+  ]
+}

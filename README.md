@@ -5,7 +5,7 @@
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B%20%E6%A0%B8%E5%BF%83%E7%BA%AF%E6%A0%87%E5%87%86%E5%BA%93-green.svg)](tools/mt/README.md)
 [![Workflow](https://img.shields.io/badge/Workflow-Agent--First%20%E5%85%AD%E9%98%B6%E6%AE%B5-orange.svg)](AGENTS.md)
 
-**一套面向 AI Agent 与本地化实践者的游戏本地化工作流**：覆盖从“拿到游戏不知道文本在哪”到“防跑偏 AI 翻译试校、字体度量与绕向校准、实机试玩取证与可回滚补丁发布”的完整闭环。
+**一套面向 AI Agent 与本地化实践者的游戏本地化工作流**。从定位游戏文本、提取和回填，到翻译试校、字体校准、实机取证和可回滚补丁制作，按需选用。
 
 ---
 
@@ -14,8 +14,8 @@
 做游戏本地化时，最容易踩的三个痛点：
 
 1. **每个游戏结构都不同，万能解包器不存在**：与其强行套用脆弱的通用脚本，不如给 AI 提供经过实战验证的**引擎排雷卡**和**单游戏参考范例**，让它为眼前这款游戏现场写出带回环自测（roundtrip）的专属提取/回填脚本。
-2. **AI 翻译容易漂移、吞标签、看题改考纲**：靠口头提示词管不住长会话下的模型跑偏。本仓内置零第三方依赖的 **AI 翻译与试校套件（v1.8）**，用确定性脚本锁死公告优先、隐性专名与声线预扫、两阶段盲测、动态术语分级、API 滚动锁表、独立二审、全库精检与纯中文剧本核真。
-3. **新手怕重、老手停不下来**：克隆即用，默认围绕**单款游戏**零负担跑完六阶段；等你同时开第 2、3 个坑时，再按需切入**多项目 `worktree` 隔离工作区**，共用同一套工具与经验，不把新手一进门劝退。
+2. **AI 翻译容易漂移、吞标签、看题改考纲**：**翻译与试校套件**检查漏条、标签、术语和指南版本。原译对照、独立审校意见和实际写入的改动分开呈现，方便逐条决定取舍。
+3. **多个项目的材料容易混在一起**：先按单款游戏建档；同时维护多款时，再用 Git 工作树（`worktree`）隔离素材和输出，共用一套工具。
 
 ---
 
@@ -47,22 +47,17 @@ git clone https://github.com/xLuckTlyer/localaization.git
 
 > **安全提醒**：ParaTranz 令牌或模型 API Key **只通过本机环境变量传入**（如 `PARATRANZ_TOKEN`），切勿粘贴到聊天框或写入仓库文件。
 
-### 方式 B：5 分钟离线体验 AI 翻译与 QA 套件（无需游戏、账号或联网）
+### 方式 B：5 分钟离线回放一次试校（无需游戏、账号或联网）
 
-使用自带虚构样例（完整 5 步说明见 [examples/README.md](examples/README.md)），在仓库根目录打开 PowerShell 运行：
+在仓库根目录用 Python 3.10+ 运行：
 
 ```powershell
-# 1. 只读盘点快照（各文件 × 阶段条数、英文照搬、换行与直引号）
-python -B .\tools\mt\inspect_pz_snapshot.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json
-# 2. 抽样生成风格提炼包，并锁定指南切批（动态注入命中术语与哈希封签）
-python -B .\tools\mt\extract_style_samples.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --out .\work_demo\style_extract_prompt.md
-python -B .\tools\mt\build_web_packs.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --style-guide .\examples\sample_style_guide.md --out-dir .\work_demo\packs
-# 3. v1.8 全库确定性风格精检 + 导出零噪音纯中文剧本（顺读审校与双语核真）
-python -B .\tools\mt\style_lint.py --strings .\examples\sample_strings.json --terms .\examples\sample_terms.json --worldview non-cn --report .\work_demo\style_lint.json --render-md .\work_demo\style_lint.md
-python -B .\tools\mt\render_script.py export --strings .\examples\sample_strings.json --out .\work_demo\review_script.md
+python -B .\examples\run_demo.py
 ```
 
-完成后可双击打开离线工作台 [tools/mt/web_workbench.html](tools/mt/web_workbench.html) 载入 `work_demo\packs\pack_001.json` 体验免联网搬运与实时校验，或查阅 `work_demo\style_lint.md`、`work_demo\review_script.md`；完整五步流见 [S3 行动卡](skills/s3-ai-translate-and-qa.md) 与 [MT 工具说明](tools/mt/README.md)。
+先看 `work_demo/01_pilot.md` 的 5 条完整对照，再看 `audit/audit_report.md` 的 3 项建议和 `03_applied.md` 的 2 条实改。为什么有一条没采纳？打开[示例导览](examples/README.md)对照 `04_final.md` 即可核实。
+
+交稿、审校意见与取舍均为预设的虚构样例。工具实际执行切包、质检、写入新版和回读，不调用模型、不上传。处理真实项目请读 [S3 行动卡](skills/s3-ai-translate-and-qa.md)和[工具命令](tools/mt/README.md)。
 
 ---
 

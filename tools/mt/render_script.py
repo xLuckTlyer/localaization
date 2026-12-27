@@ -1479,16 +1479,16 @@ def render_review_markdown(
     dry_run: bool,
     source_desc: str,
 ) -> str:
-    mode_tag = "DRY-RUN 预演" if dry_run else "已应用回写"
+    mode_tag = "DRY-RUN 预演，未写入" if dry_run else "已写入，已回读核对"
     lines: list[str] = [
         f"# 剧本修订双语复核卡（{mode_tag}）",
         "",
         f"- 修订来源：`{source_desc}`",
-        f"- 实际改动条数：{len(revisions)}",
+        f"- {'拟' if dry_run else '实际'}改动条数：{len(revisions)}",
         "",
     ]
     if not revisions:
-        lines.append("本次无任何实际改动条目。")
+        lines.append("本次无差异。")
         return "\n".join(lines) + "\n"
 
     for rev in revisions:
@@ -1528,7 +1528,7 @@ def render_review_markdown(
         lines.extend(_quote_md_block(str(meta.get("original") or "")))
         lines.append("- **旧译**：")
         lines.extend(_quote_md_block(str(rev.get("old") or "")))
-        lines.append("- **新译**：")
+        lines.append("- **拟改译文**：" if dry_run else "- **新译**：")
         lines.extend(_quote_md_block(str(rev.get("new") or "")))
         lines.append("")
 
@@ -2155,6 +2155,8 @@ def cmd_apply(args: argparse.Namespace) -> int:
         new_zh = cand["new_zh"]
         meta = cand["meta"]
         cur_zh = current_map[uid]
+        if cur_zh == new_zh:
+            continue
         rev: Row = {
             "uid": uid,
             "key": str(meta.get("key") or ""),
@@ -2171,24 +2173,18 @@ def cmd_apply(args: argparse.Namespace) -> int:
         if uid in drifted_by_uid:
             rev["forced"] = True
             rev["manifest_expected"] = expected_zh
-            print(f"[FORCE OVERRIDE] uid={uid} 目标已偏离 manifest 旧值，已按 --force 覆盖。", file=sys.stderr)
+            print(f"[FORCE OVERRIDE] uid={uid} 目标已偏离 manifest 旧值，指定了 --force。", file=sys.stderr)
         revisions.append(rev)
 
-    # 5. 可选输出双语复核卡（--dry-run 与正式回写均支持）
-    if args.render_review is not None:
-        review_md = render_review_markdown(
-            revisions,
-            manifest_entries,
-            dry_run=bool(args.dry_run),
-            source_desc=input_desc,
-        )
-        _write_text_lf(args.render_review, review_md)
-
-    # 6. --dry-run 模式：不修改目标，仅打印摘要并可选写出修订日志
+    # 5. 预演只列候选；正式复核卡等写入并回读后再生成。
+    forced_count = sum(bool(rev.get("forced")) for rev in revisions)
     if args.dry_run:
+        if args.render_review:
+            _write_text_lf(args.render_review, render_review_markdown(
+                revisions, manifest_entries, dry_run=True, source_desc=input_desc))
         print(
             f"[DRY-RUN] 解析输入 {parsed_total} 条，检出改动 {len(revisions)} 条"
-            f"（强制覆盖 {len(drifted)} 条）；未修改目标文件。"
+            f"（拟强制覆盖 {forced_count} 条）；未修改目标文件。"
         )
         for rev in revisions[:10]:
             sid_tag = f"[{rev['script_id']}] " if rev.get("script_id") else ""
@@ -2200,7 +2196,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
             print(f"  双语复核卡：{args.render_review}")
         return 0
 
-    # 7. 执行写入（未改动文件原样字节拷贝，已改动文件保留全部无关字段）
+    # 6. 执行写入（未改动文件原样字节拷贝，已改动文件保留全部无关字段）
     dest: Path = target if args.in_place else args.out
     if target.is_dir():
         assert dir_locs is not None and all_pack_files is not None
@@ -2246,10 +2242,19 @@ def cmd_apply(args: argparse.Namespace) -> int:
             _write_json_atomic(dest, file_data)
         rev_path = args.revisions_out or (dest.parent / "revisions_applied.json")
 
+    if args.render_review:
+        written = _read_target_dir(dest)[0] if target.is_dir() else _read_target_file(dest, args.json_key)[0]
+        current_map.update((rev["uid"], rev["new"]) for rev in revisions)
+        if written != current_map:
+            print(f"错误：回读 {dest} 的条目或译文与预期不一致，未生成成功复核卡。", file=sys.stderr)
+            return 2
     _write_json_atomic(rev_path, revisions)
+    if args.render_review:
+        _write_text_lf(args.render_review, render_review_markdown(
+            revisions, manifest_entries, dry_run=False, source_desc=input_desc))
     extra_review = f"\n  双语复核卡：{args.render_review}" if args.render_review else ""
     print(
-        f"剧本回写完成：解析 {parsed_total} 条，应用修订 {len(revisions)} 条（强制覆盖 {len(drifted)} 条）\n"
+        f"剧本回写完成：解析 {parsed_total} 条，应用修订 {len(revisions)} 条（强制覆盖 {forced_count} 条）\n"
         f"  输出路径：{dest}\n"
         f"  审计日志：{rev_path}{extra_review}"
     )

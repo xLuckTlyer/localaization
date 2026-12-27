@@ -240,9 +240,17 @@ def _audit_entry(pid: str, item: dict[str, Any], finding: dict[str, str]) -> str
     # 缩进代码块保留原始换行与游戏标签，避免将模型回复当作 Markdown 渲染。
     fields = (("文件", item.get("file", "")), ("uid", finding["uid"]), ("key", item.get("key", "")),
               ("原文", item.get("original", "")), ("现译", item.get("existing_translation", "")),
-              ("问题", finding["issue"]), ("建议", finding["suggestion"]))
+              ("问题", finding["issue"]), ("建议", finding["suggestion"] or "待人裁（未提供替换译文）"))
     body = "\n".join(f"{label}：{value}" for label, value in fields)
     return f"### {pid} · {finding['category']}\n\n" + "\n".join("    " + line for line in body.splitlines())
+
+
+def audit_status(summary: dict[str, Any]) -> str:
+    status = (f"二审格式通过 {summary['passed_packs']}/{summary['total_packs']} 包，共审 {summary['checked_count']} 条。"
+              f"必改 {summary['must_fix']} 项，可选润色 {summary['polish']} 项。建议未自动应用。")
+    if summary["spot_check"]:
+        status += f"\n\n> {summary['spot_check']}零发现，请抽查原文和现译后再决定是否放行。"
+    return status
 
 
 def aggregate_audit(pack_files: list[Path], audit_dir: Path, records: dict | None = None) -> dict[str, Any]:
@@ -252,6 +260,7 @@ def aggregate_audit(pack_files: list[Path], audit_dir: Path, records: dict | Non
     by_file: Counter[str] = Counter()
     errors = []
     total = passed = checked = 0
+    large_empty = []
     for path in pack_files:
         pid = path.stem
         pack = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -279,6 +288,8 @@ def aggregate_audit(pack_files: list[Path], audit_dir: Path, records: dict | Non
             continue
         passed += 1
         checked += result["checked_count"]
+        if result["checked_count"] >= 50 and not result["findings"]:
+            large_empty.append(pid)
         items = {str(item["uid"]): item for item in pack["items"]}
         for finding in result["findings"]:
             item = items[finding["uid"]]
@@ -290,10 +301,11 @@ def aggregate_audit(pack_files: list[Path], audit_dir: Path, records: dict | Non
         raise ValueError("未找到独立二审包")
     summary = {
         "total_packs": total, "passed_packs": passed, "checked_count": checked,
+        "spot_check": f"累计 {checked} 条" if checked >= 50 and not by_category else "、".join(large_empty),
         "must_fix": len(sections["must_fix"]), "polish": len(sections["polish"]),
         "by_category": dict(by_category), "by_file": dict(by_file), "errors": errors,
     }
-    lines = ["# 独立二审报告", f"通过 {passed}/{total} 包，共审 {checked} 条。"]
+    lines = ["# 独立二审报告", audit_status(summary)]
     if errors:
         lines.append("> 未通过的包不计入下列结果，详见 audit_summary.json 的 errors。")
     for severity, title in AUDIT_SECTIONS.items():
@@ -1117,7 +1129,7 @@ def render_diff_markdown(
         f"| 硬错误总数 | {base['total_errors']} | {rev['total_errors']} |",
         f"| 告警总数 | {base['total_warnings']} | {rev['total_warnings']} |",
         "",
-        f"- 改动统计：共 **{chg['total_items']}** 条，建议修改 **{chg['modified_count']}** 条（{chg['modified_rate'] * 100:.1f}%），原样保留 **{chg['unchanged_count']}** 条。",
+        f"- 文本差异：共 **{chg['total_items']}** 条，修改 **{chg['modified_count']}** 条（{chg['modified_rate'] * 100:.1f}%），原样保留 **{chg['unchanged_count']}** 条。此比例不是人工判定的必改率。",
         f"- 改动拆解：其中 **{chg['modified_with_baseline_qa_issue']}** 条原译存在机器 QA 问题，另有 **{chg['modified_without_baseline_qa_issue']}** 条原译无机器 QA 告警（属于语义修正或可选润色，请主校重点核查是否必要）。",
     ]
     if base["error_codes"]:
@@ -1229,8 +1241,8 @@ def main() -> int:
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"二审汇总失败：{exc}", file=sys.stderr)
             return 1
-        print(f"二审通过 {summary['passed_packs']}/{summary['total_packs']} 包，共审 {summary['checked_count']} 条，"
-              f"必改 {summary['must_fix']} 条，可选润色 {summary['polish']} 条。详见 {args.audit_dir / 'audit_summary.json'}")
+        print(audit_status(summary))
+        print(f"详见 {args.audit_dir / 'audit_report.md'}")
         return 2 if summary["errors"] else 0
     if not args.report:
         parser.error("--trans-dir 需要同时指定 --report")

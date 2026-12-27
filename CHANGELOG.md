@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+- **试校与合稿**：照抄原文的现译不再被误报为改动；二审报告区分格式通过与采纳，批量零发现提示抽查。预演只列拟改，正式写入后回读一致才生成实改卡。
+- **离线示例**：首页与 CI 共用[同一条命令](examples/README.md)，从 5 条虚构交稿回放到 3 项建议、2 条实改和新版复检；修正手册试点包、交稿和导出目录不一致。
 - **写审拆料与翻译双闸纪律**：将 [中文翻译写法基线（写手侧）](knowledge/translation-craft-and-polish.md) 与新增的 [中文翻译独立审校与排雷清单（审校侧）](knowledge/translation-audit-checklist.md) 彻底拆开（不把长串排雷清单倒进翻译提示词，删去共享层虚构句改由真实种子译例定标），确立开跑闸/扩量闸双人工闸门、审校直接给可替换整句、大批（≥50 条）零发现异常抽查、二手英译主动引入原语核查及冻结版本目录严禁 `--in-place` 覆写纪律。
 - **CI 与一键自测修复**：为 `.github/workflows/ci.yml` 的 `actions/setup-python@v5` 显式指定 `cache-dependency-path: tools/release/build_env/requirements-build.txt` 修复 pip 缓存报错；`tests/Run-AllTests.ps1` 支持 `-File` 模式下逗号分隔的 `-Suite Hygiene,MT` 参数。
 

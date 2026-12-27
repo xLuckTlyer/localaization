@@ -710,6 +710,8 @@ class TestMtAutomation(unittest.TestCase):
         self.assertEqual({t["term"]: t["tier"] for t in pack["matched_terms"]},
                          {"Orion": "strict", "rest": "context"})
         self.assertIn("二审", pack["prompt_full"])
+        self.assertIn("可直接替换的完整译文", pack["prompt_gem_body"])
+        self.assertIn("待人裁", pack["prompt_gem_body"])
         for marker in ("camp_call", "Mira speaks", "VOICE-CARD", "猎户", "休整", "首轮译文", "扩展译文",
                        "快照译文", "checked_count", "findings", "must_fix", "polish", "category", "issue",
                        "suggestion", "mistranslation", "truncation"):
@@ -767,6 +769,23 @@ class TestMtAutomation(unittest.TestCase):
                 report = qc.check_pack(pack, {"1": text}, ignore_cjk_space=False, no_zero_cjk_check=True)
                 self.assertEqual(report["gate"], "PASS")
                 self.assertEqual([w["code"] for w in report["warnings"]], [cases[text]] if text in cases else [])
+
+    def test_source_copy_is_not_a_hint_but_remains_the_review_baseline(self):
+        original = "Please open the gate."
+        pack, = self.build([dict(original=original, translation=original)], "--mode", "review")
+        self.assertEqual(pack["items"][0]["existing_translation"], original)
+        self.assertNotIn('"existing_draft"', pack["prompt_gem_body"])
+        summary = self.load(self.packs / "index.json")["summary"]
+        self.assertEqual(summary["input_breakdown"]["existing_draft_tokens"], 0)
+        self.save("out/pack_001_out.json", {"1": original})
+        report = self.root / "qa.json"
+        self.cli("qa_check.py", "--packs-dir", self.packs, "--trans-dir", self.out,
+                 "--report", report, "--compare-baseline")
+        result = self.load(report)["baseline_comparison"]
+        self.assertEqual(result["changes"]["modified_count"], 0)
+        self.assertEqual(result["changes"]["empty_baseline_count"], 0)
+        for side in ("baseline", "reviewed"):
+            self.assertEqual(result[side]["warning_codes"]["W_EN_RESIDUAL"], 1)
 
     def test_ignore_cjk_space_applies_to_both_baselines(self):
         self.build([dict(original="Ready?", translation="准备 好了?")], "--mode", "review")
@@ -941,6 +960,18 @@ class TestMtAutomation(unittest.TestCase):
                                          replies=[self.completion('{"checked_count":1,"findings":[]}')])
         self.assertEqual((code, len(requests)), (0, 1))
         self.assertEqual(self.load(self.out / "run_manifest.json")["packs"]["pack_001"]["mode"], "audit")
+
+    def test_audit_no_findings_calls_for_sampling_only_at_scale(self):
+        for count in (49, 50):
+            packs = self.build([dict(original=f"Line {i}", translation="译文") for i in range(count)],
+                               "--mode", "audit", "--max-items", "25")
+            for pack in packs:
+                self.save(self.out / f"{pack['pack_id']}_audit.json",
+                          dict(checked_count=len(pack["items"]), findings=[]))
+            self.cli("qa_check.py", "--packs-dir", self.packs, "--audit-dir", self.out)
+            report = (self.out / "audit_report.md").read_text(encoding="utf-8")
+            self.assertIn("格式通过", report)
+            self.assertEqual("抽查" in report, count >= 50)
 
     def test_offline_audit_aggregation_empty_and_malformed(self):
         packs = self.build([dict(original="Turn left.", translation="向右"),
@@ -1178,6 +1209,7 @@ global.URL = {createObjectURL() { return 'blob:test'; }, revokeObjectURL() {}};
   }) + '\n```\n附注：\n```text\n示例 {0}\n```';
   ui.checkBtn.onclick();
   assert.match(ui.qaIssues.innerHTML, /校验通过/);
+  assert.match(ui.qaIssues.innerHTML, /未修改译文/);
   save({
     pack_id: 'pack_001', checked_count: 1,
     findings: [{uid: '1', severity: 'polish', category: 'tone', issue: '略生硬', suggestion: '你好'}]

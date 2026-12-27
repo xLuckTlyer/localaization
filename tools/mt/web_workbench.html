@@ -577,7 +577,10 @@
       if (finding.severity === 'must_fix') mustFix++;
     }
     $('qaSummary').textContent = `二审格式 PASS · 已检查 ${checked_count} 条 · 必改（must_fix）${mustFix} 条 · 可选润色（polish）${cleanFindings.length - mustFix} 条`;
-    $('qaIssues').innerHTML = '<div class="issue ok">二审 JSON 格式校验通过，可直接下载并按标准五字段裁剪落盘。</div>';
+    $('qaIssues').innerHTML = '<div class="issue ok">二审 JSON 格式校验通过。下载的是建议，未修改译文。</div>';
+    if (checked_count >= 50 && !cleanFindings.length) {
+      $('qaIssues').innerHTML += '<div class="issue warn">本包零发现，请抽查原文和现译后再决定是否放行。</div>';
+    }
     $('downloadBtn').disabled = false;
   }
 
