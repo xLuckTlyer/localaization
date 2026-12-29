@@ -159,6 +159,18 @@ CODE_FENCE_RE = re.compile(r"```([A-Za-z0-9_-]*)\s*([\s\S]*?)```")
 AUDIT_CATEGORIES = ("mistranslation", "omission", "term", "tone", "punctuation", "format", "truncation")
 AUDIT_SECTIONS = {"must_fix": "必改项", "polish": "可选润色"}
 AUDIT_FINDING_FIELDS = ("uid", "severity", "category", "issue", "suggestion")
+ZH_QUOTE_RE = re.compile(r'[“”「」『』"]')
+
+
+def _ensure_utf8_stdio() -> None:
+    """在 Windows 默认 cp936/cp1252 控制台与子进程管道下强制 UTF-8 输出，防止日志乱码。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
 
 def sanitize_audit_findings(findings: list[dict[str, Any]]) -> list[dict[str, str]]:
@@ -248,19 +260,60 @@ def _audit_entry(pid: str, item: dict[str, Any], finding: dict[str, str]) -> str
 def audit_status(summary: dict[str, Any]) -> str:
     status = (f"二审格式通过 {summary['passed_packs']}/{summary['total_packs']} 包，共审 {summary['checked_count']} 条。"
               f"必改 {summary['must_fix']} 项，可选润色 {summary['polish']} 项。建议未自动应用。")
+    if summary.get("pending_adjudication", 0) > 0:
+        status += (
+            f"\n\n> 存在 {summary['pending_adjudication']} 项待人裁建议（未提供替换译文，"
+            f"其中 must_fix {summary.get('pending_must_fix', 0)} 项），严禁静默跳过，请先人工裁决后再合稿。"
+        )
     if summary["spot_check"]:
         status += f"\n\n> {summary['spot_check']}零发现，请抽查原文和现译后再决定是否放行。"
     return status
 
 
-def aggregate_audit(pack_files: list[Path], audit_dir: Path, records: dict | None = None) -> dict[str, Any]:
+def _compute_audit_suggestion_anomalies(orig: str, old_zh: str, new_zh: str) -> list[str]:
+    """为导出二审候选补丁标注高风险改动信号，便于大批量审校分级复核。"""
+    flags: list[str] = []
+    old_s = old_zh.strip()
+    new_s = new_zh.strip()
+    if len(old_s) >= 20:
+        if len(new_s) < len(old_s) * 0.65:
+            flags.append("shrink_ratio_low")
+        elif len(new_s) > len(old_s) * 1.8:
+            flags.append("expand_ratio_high")
+    if non_br_counter(scan_marks_counter(orig)) != non_br_counter(scan_marks_counter(new_zh)):
+        flags.append("mark_mismatch")
+    orig_nl_min, orig_nl_max = newline_count_range(orig)
+    new_nl_min, new_nl_max = newline_count_range(new_zh)
+    if max(orig_nl_min, new_nl_min) > min(orig_nl_max, new_nl_max):
+        flags.append("newline_diff")
+    orig_nums = Counter(NUMBER_RE.findall(strip_marks_and_urls(orig)))
+    old_nums = Counter(NUMBER_RE.findall(strip_marks_and_urls(old_zh)))
+    new_nums = Counter(NUMBER_RE.findall(strip_marks_and_urls(new_zh)))
+    if any(orig_nums[n] > new_nums[n] and old_nums[n] >= orig_nums[n] for n in orig_nums):
+        flags.append("numeral_dropped")
+    if not any(q in orig for q in ('"', "“", "”")) and ZH_QUOTE_RE.search(new_zh) and not ZH_QUOTE_RE.search(old_zh):
+        flags.append("non_dialogue_quote_added")
+    return flags
+
+
+def aggregate_audit(
+    pack_files: list[Path],
+    audit_dir: Path,
+    records: dict | None = None,
+    *,
+    export_patch: Path | None = None,
+    patch_severity: str = "all",
+) -> dict[str, Any]:
     """网页端与 API 共用；缺失、未通过或协议不符的包不计入审条数。"""
     sections: dict[str, list[str]] = {severity: [] for severity in AUDIT_SECTIONS}
     by_category: Counter[str] = Counter()
     by_file: Counter[str] = Counter()
     errors = []
     total = passed = checked = 0
+    pending_total = pending_must_fix = 0
     large_empty = []
+    raw_candidates: list[dict[str, Any]] = []
+    pending_items: list[dict[str, Any]] = []
     for path in pack_files:
         pid = path.stem
         pack = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -296,15 +349,104 @@ def aggregate_audit(pack_files: list[Path], audit_dir: Path, records: dict | Non
             by_category[finding["category"]] += 1
             by_file[str(item.get("file") or "")] += 1
             sections[finding["severity"]].append(_audit_entry(pid, item, finding))
+            raw_sug = str(finding.get("suggestion") or "")
+            if not raw_sug.strip():
+                pending_total += 1
+                if finding["severity"] == "must_fix":
+                    pending_must_fix += 1
+                if export_patch is not None:
+                    pending_items.append({
+                        "uid": finding["uid"],
+                        "key": str(item.get("key") or ""),
+                        "file": str(item.get("file") or ""),
+                        "pack_id": pid,
+                        "severity": finding["severity"],
+                        "category": finding["category"],
+                        "original": str(item.get("original") or ""),
+                        "old": str(item.get("existing_translation") or ""),
+                        "issue": finding["issue"],
+                        "pending_reason": "empty_suggestion",
+                    })
+            elif export_patch is not None and (patch_severity == "all" or finding["severity"] == patch_severity):
+                orig_s = str(item.get("original") or "")
+                old_s = str(item.get("existing_translation") or "")
+                raw_candidates.append({
+                    "uid": finding["uid"],
+                    "key": str(item.get("key") or ""),
+                    "file": str(item.get("file") or ""),
+                    "pack_id": pid,
+                    "severity": finding["severity"],
+                    "category": finding["category"],
+                    "original": orig_s,
+                    "old": old_s,
+                    "new": raw_sug,
+                    "reason": finding["issue"],
+                    "anomalies": _compute_audit_suggestion_anomalies(orig_s, old_s, raw_sug),
+                })
 
     if not total:
         raise ValueError("未找到独立二审包")
-    summary = {
+    summary: dict[str, Any] = {
         "total_packs": total, "passed_packs": passed, "checked_count": checked,
         "spot_check": f"累计 {checked} 条" if checked >= 50 and not by_category else "、".join(large_empty),
         "must_fix": len(sections["must_fix"]), "polish": len(sections["polish"]),
+        "pending_adjudication": pending_total, "pending_must_fix": pending_must_fix,
         "by_category": dict(by_category), "by_file": dict(by_file), "errors": errors,
     }
+    if export_patch is not None:
+        uid_counts = Counter(c["uid"] for c in raw_candidates)
+        pending_uids = {p["uid"] for p in pending_items}
+        patch_candidates: list[dict[str, Any]] = []
+        dup_conflict_count = 0
+        for c in raw_candidates:
+            if uid_counts[c["uid"]] > 1 or c["uid"] in pending_uids:
+                dup_conflict_count += 1
+                reason_code = "duplicate_uid_conflict" if uid_counts[c["uid"]] > 1 else "conflict_with_pending"
+                pending_items.append({
+                    "uid": c["uid"],
+                    "key": c["key"],
+                    "file": c["file"],
+                    "pack_id": c["pack_id"],
+                    "severity": c["severity"],
+                    "category": c["category"],
+                    "original": c["original"],
+                    "old": c["old"],
+                    "new": c["new"],
+                    "issue": c["reason"],
+                    "pending_reason": reason_code,
+                })
+            else:
+                patch_candidates.append(c)
+        flagged_count = sum(1 for c in patch_candidates if c["anomalies"])
+        export_patch.parent.mkdir(parents=True, exist_ok=True)
+        pending_path = export_patch.with_name(f"{export_patch.stem}_pending.json")
+        export_payload = {
+            "schema_version": 1,
+            "severity_filter": patch_severity,
+            "candidate_count": len(patch_candidates),
+            "flagged_anomaly_count": flagged_count,
+            "pending_adjudication_count": len(pending_items),
+            "pending_must_fix_count": sum(1 for p in pending_items if p["severity"] == "must_fix"),
+            "duplicate_uid_conflicts": dup_conflict_count,
+            "patches": patch_candidates,
+        }
+        pending_payload = {
+            "schema_version": 1,
+            "pending_count": len(pending_items),
+            "pending_must_fix_count": sum(1 for p in pending_items if p["severity"] == "must_fix"),
+            "pending": pending_items,
+        }
+        export_patch.write_text(json.dumps(export_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        pending_path.write_text(json.dumps(pending_payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        summary["exported_patch"] = {
+            "patch_file": str(export_patch),
+            "pending_file": str(pending_path),
+            "severity_filter": patch_severity,
+            "candidate_count": len(patch_candidates),
+            "flagged_anomaly_count": flagged_count,
+            "pending_count": len(pending_items),
+            "pending_must_fix_count": pending_payload["pending_must_fix_count"],
+        }
     lines = ["# 独立二审报告", audit_status(summary)]
     if errors:
         lines.append("> 未通过的包不计入下列结果，详见 audit_summary.json 的 errors。")
@@ -521,35 +663,82 @@ def get_translation_options(term_entry: dict[str, Any]) -> tuple[list[str], bool
     return opts, slash_wrapped
 
 
-def count_source_term_hits(orig: str, term_entry: dict[str, Any]) -> tuple[int, int]:
-    """统计术语（含所有别名）在原文中的非重叠命中总次数，以及其中以 /alias/ 斜杠形式出现的次数。"""
+def _compile_source_term_matcher(term_entry: dict[str, Any]) -> dict[str, Any] | None:
     aliases = [str(a).strip() for a in (term_entry.get("aliases") or [term_entry.get("term", "")]) if str(a).strip()]
     if not aliases:
-        return 0, 0
+        return None
     aliases_sorted = sorted(set(aliases), key=len, reverse=True)
     slash_wrapped = bool(term_entry.get("slash_wrapped"))
     joined = "|".join(re.escape(a) for a in aliases_sorted)
     if slash_wrapped and aliases_sorted[0][0].isupper() and any(c.islower() for c in aliases_sorted[0]):
-        slash_pat = re.compile(r"/(?:" + joined + r")/", re.IGNORECASE)
-        slash_hits = slash_pat.findall(orig)
-        orig_no_slash = slash_pat.sub(" ", orig)
-        cap_pat = re.compile(rf"(?<![{WORD_BOUNDARY_CHARS}])(?:" + joined + rf")(?![{WORD_BOUNDARY_CHARS}])")
-        cap_hits = cap_pat.findall(orig_no_slash)
-        total_hits = len(slash_hits) + len(cap_hits)
-        return total_hits, len(slash_hits)
-
+        return {
+            "term": term_entry,
+            "mode": "slash_split",
+            "slash_pat": re.compile(r"/(?:" + joined + r")/", re.IGNORECASE),
+            "cap_pat": re.compile(rf"(?<![{WORD_BOUNDARY_CHARS}])(?:" + joined + rf")(?![{WORD_BOUNDARY_CHARS}])"),
+        }
     if "caseSensitive" in term_entry and isinstance(term_entry["caseSensitive"], bool):
         is_cs = term_entry["caseSensitive"]
     else:
         is_cs = aliases_sorted[0][0].isupper() and any(c.islower() for c in aliases_sorted[0])
     flags = 0 if is_cs else re.IGNORECASE
-    pat = re.compile(rf"(?<![{WORD_BOUNDARY_CHARS}])(?:" + joined + rf")(?![{WORD_BOUNDARY_CHARS}])", flags)
-    hits = pat.findall(orig)
+    return {
+        "term": term_entry,
+        "mode": "normal",
+        "pat": re.compile(rf"(?<![{WORD_BOUNDARY_CHARS}])(?:" + joined + rf")(?![{WORD_BOUNDARY_CHARS}])", flags),
+    }
+
+
+def match_source_terms_longest_span(
+    orig: str,
+    compiled_terms: list[dict[str, Any]],
+) -> list[tuple[dict[str, Any], int, int]]:
+    """跨术语全局最长非重叠 span 匹配：避免短别名抢先掩码更长复合术语（或长术语误触发短子术语）。"""
+    if not orig or not compiled_terms:
+        return []
+    candidates: list[tuple[int, int, int, int, int, bool]] = []
+    n = len(orig)
+    for idx, ct in enumerate(compiled_terms):
+        if ct["mode"] == "slash_split":
+            for m in ct["slash_pat"].finditer(orig):
+                s, e = m.start(), m.end()
+                candidates.append((-(e - s), -1, s, idx, e, True))
+            for m in ct["cap_pat"].finditer(orig):
+                s, e = m.start(), m.end()
+                candidates.append((-(e - s), 0, s, idx, e, False))
+        else:
+            for m in ct["pat"].finditer(orig):
+                s, e = m.start(), m.end()
+                is_slash = s > 0 and e < n and orig[s - 1] == "/" and orig[e] == "/"
+                candidates.append((-(e - s), -int(is_slash), s, idx, e, is_slash))
+    if not candidates:
+        return []
+    candidates.sort()
+    occupied: list[tuple[int, int]] = []
+    total_counts: Counter[int] = Counter()
+    slash_counts: Counter[int] = Counter()
+    for _neg_len, _neg_slash, s, idx, e, is_slash in candidates:
+        if any(s < oe and e > os_ for os_, oe in occupied):
+            continue
+        occupied.append((s, e))
+        total_counts[idx] += 1
+        if is_slash:
+            slash_counts[idx] += 1
+    return [
+        (compiled_terms[idx]["term"], total_counts[idx], slash_counts[idx])
+        for idx in sorted(total_counts)
+    ]
+
+
+def count_source_term_hits(orig: str, term_entry: dict[str, Any]) -> tuple[int, int]:
+    """统计单个术语（含所有别名）在原文中的非重叠命中总次数，以及其中以 /alias/ 斜杠形式出现的次数。"""
+    compiled = _compile_source_term_matcher(term_entry)
+    if compiled is None:
+        return 0, 0
+    hits = match_source_terms_longest_span(orig, [compiled])
     if not hits:
         return 0, 0
-    slash_pat = re.compile(r"/(?:" + joined + r")/", flags)
-    slash_hits = slash_pat.findall(orig)
-    return len(hits), len(slash_hits)
+    return hits[0][1], hits[0][2]
 
 
 def extract_core_options(options: list[str]) -> list[str]:
@@ -603,6 +792,14 @@ def check_pack(
     expected_ids = [str(it["uid"]) for it in items]
     expected_set = set(expected_ids)
     actual_set = set(trans_map.keys())
+
+    # 预编译本包激活术语的全局最长 span 匹配器（避免长术语误触发短子术语，也避免短别名遮蔽另一术语的更长复合名）
+    compiled_active_terms: list[dict[str, Any]] = []
+    for t in matched_terms:
+        if t.get("tier", "strict") == "strict" or check_context_terms:
+            cm = _compile_source_term_matcher(t)
+            if cm is not None:
+                compiled_active_terms.append(cm)
 
     # 收集术语表中明确允许保留的英文斜杠形态及非中文已知术语译名，防止误报
     allowed_en_slash: set[str] = set()
@@ -839,13 +1036,8 @@ def check_pack(
             if not ignore_cjk_space and CJK_SPACE_RE.search(zh_clean):
                 warnings.append({"code": "W_CJK_EXTRA_SPACE", "uid": uid, "detail": "汉字之间疑似多余的半角空格"})
 
-        for t in matched_terms:
-            tier = t.get("tier", "strict")
-            if tier != "strict" and not check_context_terms:
-                continue
-            src_hits, slash_src_hits = count_source_term_hits(orig, t)
-            if src_hits == 0:
-                continue
+        # 全局最长非重叠 span 术语匹配（如 `Royal Straight of 3` 优先于 `Straight of 3`，`Vance Manor` 优先于短别名 `Vance`）
+        for t, src_hits, slash_src_hits in match_source_terms_longest_span(orig, compiled_active_terms):
             options, slash_wrapped = get_translation_options(t)
             exact_hits, loose_hits, slash_zh_hits = count_zh_option_hits(zh, options)
             if exact_hits == 0 and loose_hits == 0:
@@ -1204,11 +1396,14 @@ def render_diff_markdown(
 
 
 def main() -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="对 AI 翻译/试校结果执行本地确定性 QA 硬门禁并可选导出 ParaTranz 初稿 JSON。")
     parser.add_argument("--packs-dir", required=True, type=Path, help="build_web_packs.py 输出的包目录")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--trans-dir", type=Path, help="译文 JSON 目录（命名为 pack_001_out.json 或 pack_001.json）")
     source.add_argument("--audit-dir", type=Path, help="校验 pack_*_audit.json，在同目录写出二审汇总和报告")
+    parser.add_argument("--export-patch", type=Path, default=None, help="仅配合 --audit-dir：导出可直接喂给 render_script.py apply --patch 的候选补丁 JSON（并自动分流同目录 *_pending.json 待人裁清单）")
+    parser.add_argument("--patch-severity", choices=("all", "must_fix"), default="all", help="仅配合 --export-patch：导出范围（all=必改+润色，must_fix=仅必改；默认 all）")
     parser.add_argument("--report", type=Path, help="译文 QA 汇总报告 JSON 输出路径（--trans-dir 必填）")
     parser.add_argument("--strict-newline", action="store_true", help="将换行符与 <br> 差异也升级为硬错误 FAIL（做原译 vs 试校对比时务必两端保持同口径）")
     parser.add_argument("--check-context-terms", action="store_true", help="连同 B 档语境参考术语一并做告警检查（默认仅查 A 档硬术语，避免叙事假阳性）")
@@ -1237,13 +1432,30 @@ def main() -> int:
         try:
             index_path = args.packs_dir / "index.json"
             index = json.loads(index_path.read_text(encoding="utf-8-sig")) if index_path.exists() else {}
-            summary = aggregate_audit(pack_paths(args.packs_dir, index), args.audit_dir)
+            summary = aggregate_audit(
+                pack_paths(args.packs_dir, index),
+                args.audit_dir,
+                export_patch=args.export_patch,
+                patch_severity=args.patch_severity,
+            )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"二审汇总失败：{exc}", file=sys.stderr)
             return 1
         print(audit_status(summary))
         print(f"详见 {args.audit_dir / 'audit_report.md'}")
+        if "exported_patch" in summary:
+            ep = summary["exported_patch"]
+            print(
+                f"已导出二审候选补丁（severity={ep['severity_filter']}）：{ep['candidate_count']} 条"
+                f"（高风险标红 {ep['flagged_anomaly_count']} 条）→ {ep['patch_file']}"
+            )
+            print(
+                f"待人裁/冲突分流清单：{ep['pending_count']} 条"
+                f"（其中 must_fix {ep['pending_must_fix_count']} 条）→ {ep['pending_file']}"
+            )
         return 2 if summary["errors"] else 0
+    if args.export_patch is not None:
+        parser.error("--export-patch 仅支持配合 --audit-dir 使用")
     if not args.report:
         parser.error("--trans-dir 需要同时指定 --report")
     if args.strict_guide and args.audit_guide is None:

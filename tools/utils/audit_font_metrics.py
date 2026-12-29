@@ -17,7 +17,7 @@
      （`，。、` 若 `xmin > 0.25` 或 `ymin > 0.15` 告警）；
   3. 覆盖与合规信息：CJK 码点数、GB2312 6,763 缺失数、可选目标语料码点缺失数、`fvar` 可变轴检查、
      TTF 轮廓绕向反转自检、Godot `FontFile` 的 `msdf` 标记、`name` 表字体族/版权/许可摘录与只读 `license_hint` 提示；
-  4. 可选输出 `--render-strip <png>` 离线标尺对照图（叠画基线、参考 `H` 高线与 `hhea` 行高框）。
+  4. 可选输出 `--render-strip <png>` 离线标尺对照图（叠画基线、参考 `H` 高线与 `hhea` 行高框；**仅供开发者内部初筛度量与硬伤，严禁直接作为面向用户的字体选型演示**）。
 
 用法示例：
     python audit_font_metrics.py \
@@ -603,7 +603,7 @@ def render_metric_strip(
 
     draw.text(
         (24, 20),
-        f"Font Metric Ruler Strip (size={font_size}px | red=baseline, green={ref_H_em:.2f}em H-line, blue=hhea box)",
+        f"[INTERNAL METRIC CHECK ONLY - NOT FOR USER UI DEMO] size={font_size}px | red=baseline, green={ref_H_em:.2f}em H-line, blue=hhea box",
         fill=(225, 208, 180),
     )
 
@@ -676,14 +676,25 @@ def format_markdown_table(refs: list[dict[str, Any]], cands: list[dict[str, Any]
     return "\n".join(lines)
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ref", action="append", default=[], help="基准字体（[Label=]path[::pck_entry][#ttc]）")
     ap.add_argument("--cand", action="append", default=[], help="候选/待测字体（[Label=]path[::pck_entry][#ttc]）")
     ap.add_argument("--corpus-file", action="append", default=[], help="目标语料文本或译文 JSON（可重复，用于核算缺字）")
     ap.add_argument("--out-json", type=Path, default=None, help="输出完整 JSON 体检报告")
     ap.add_argument("--out-md", type=Path, default=None, help="输出 Markdown 对比摘要表")
-    ap.add_argument("--render-strip", type=Path, default=None, help="可选：输出离线标尺对照 PNG")
+    ap.add_argument("--render-strip", type=Path, default=None, help="可选：输出离线标尺对照 PNG（仅供内部初筛度量与硬伤，严禁代替实机多界面选型演示）")
     ap.add_argument("--sample-text", default=DEFAULT_SAMPLE_TEXT, help="标尺图自定义示例文本")
     a = ap.parse_args(argv)
 

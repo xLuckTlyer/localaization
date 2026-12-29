@@ -71,3 +71,10 @@
 - **已知死路**：靠扩抽检覆盖万行语料；**纯中文盲读候选严禁不经双语/原生语（及必要代码契约）核真直接回写**——典型误伤含引擎路由前缀、跨非连续 ID 相邻脑补、分级体系术语撞车、抹平方言/刻意变体与破脚本契约；非英语原生作品单靠纯中文盲读易漏原语偏差，须原语主动介入。
 - **造轮子做法**：先跑 `style_lint.py`（剥 `<i>` 舞台旁白后再检角色禁词/敬称，覆盖译腔、错字异体、跨片专名漂移且带 Pass C 降噪与最长 span 去重，可选 `--worldview non-cn`）；配合 `qa_check.py` 查 `W_IME_PINYIN_LEAK`、`W_NUM_WORD_DROPPED`、`W_NON_LATIN_RESIDUAL`、`W_ZERO_CJK_TRANSLATION`、孤立 `\r` 容忍与 `--ignore-bracket-labels`。再按章跑 `render_script.py export`（v2 `clean` 零噪音剧本、连续选项合头）产出稀疏补丁，经 `render_script.py enrich-patch` 挂多语原稿与上下文独立核真（非英语原生作品须主动传 `--extra-lang` 引入原语核查）。合稿归并裁决为单份无冲突补丁，经 `apply --patch --out <新版本目录> --render-review <复核单> --dry-run` 人眼目视确认后再落盘，**严禁对已冻结版本目录（`v1`→`v2`…）使用 `--in-place`**，合稿后对新目录重跑确定性 `qa_check.py`。
 - **通关断言**：`style_lint.py` 实锤译腔与专名漂移清零；`render_script.py` 未改项无损往返，篡改前缀或旧值漂移 fail-closed 拦截；盲读修订全留双语/原生语核真记录与改动复核单，新版本目录 QA 复测零回归。
+
+## 11. 超大语料（>5,000 条）多波次并行，跨文件漂移与漏审回流
+
+- **适用条件**：长篇叙事游戏按角色/章节分多波次并行翻译与独立二审。
+- **已知死路**：前波二审定译未写回 `terms.json`，后波即复发分裂；临时合并脚本跳过空 `suggestion` 静默吞掉 `must_fix` 待人裁；只跑单文件二审而省略全库 `style_lint.py` 与审校覆盖对账，遗漏跨文件专名漂移或增量补入小切片。
+- **造轮子做法**：① 前波拍板新定译先回灌 `terms.json`（易撞车通用词可显式标 `"tier": "context"`）再切后波；② 用 `qa_check.py --audit-dir --export-patch` 自动导出候选补丁（带缩句/数字/标签/非对白引号异常标红）与独立 `*_pending.json` 待人裁清单，严禁静默跳过；③ 多代理分波坚持磁盘已完成包幂等跳过、分片 `try/except` 防单点断流连坐、QA 失败自动修错、遇内容安全停机拆小切片补译；④ 收口跑一次全库 `style_lint.py` + `qa_check.py` 并核平 `已审条数 == 全量条数`，≥200 条建议按分级人裁落盘。
+- **通关断言**：`pending_must_fix == 0`；全库 `style_lint.py` 与合稿后 `qa_check.py` 实跑留档；项目进度记录所报覆盖率与实盘审计包条数一致。

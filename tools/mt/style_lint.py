@@ -142,12 +142,13 @@ ZH_NEG_RE = re.compile(
     r"少(?:给我|来|说|废话|提|碰|管|胡说|装|惹|在这)|"
     r"哪儿|凭什么|何干|蒙在鼓里|回天乏术|素昧平生|反对|袖手旁观|守口如瓶|保持沉默|"
     r"省省|省点|瞒着|离了|除掉|切记|怎么可能|势同水火|到头了|分内|少跟我|厌恶|"
-    r"寡言|惜字如金|言胜过早|谁又|谁让|谁问|管得着|太晚了|分量有限|懂什么"
+    r"寡言|惜字如金|言胜过早|谁又|谁让|谁问|管得着|太晚了|分量有限|懂什么|"
+    r"直到[^。！？\n]{1,24}才|化为乌有|独自|怕什么|万籁俱寂"
 )
 
 # --- 3. 翻译腔 ---
 TRANSLATIONESE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("弱动词「进行」+抽象动作", re.compile(r"进行(?!到底|下去|不下)(?:了|着|过)?[\u4e00-\u9fff]{2,4}")),
+    ("弱动词「进行」+抽象动作", re.compile(r"进行(?!到底|下去|不下|曲|到|中|顺利|光合)(?:了|着|过)?[\u4e00-\u9fff]{2,4}")),
     (
         "弱动词「作出/作成」+抽象名词",
         re.compile(r"作[出成](?:了|过)?[\u4e00-\u9fff]{0,3}的?(?:决定|反应|努力|贡献|尝试|选择|回应|牺牲|让步|判断|解释|承诺|改变|调整|扩大|妥协)"),
@@ -156,7 +157,7 @@ TRANSLATIONESE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("生硬结果从句「如此……以致」", re.compile(r"如此[^\n。！？；]{1,10}以致")),
     (
         "机械时间从句「当……的时候」",
-        re.compile(r"当(?!年|时(?!间|机|刻|代|辰)|初|天(?!空|气|亮|黑|色)|晚(?!风|霞|宴|餐)|下|日(?!出|落|暮)|夜(?!晚|幕|色|空|里|间)|今|前)[^。！？；\n]{2,16}的时候"),
+        re.compile(r"当(?!年|时(?!间|机|刻|代|辰)|初|天(?!空|气|亮|黑|色)|晚(?!风|霞|宴|餐)|下|日(?!出|落|暮)|夜(?!晚|幕|色|空|里|间)|今|前|然|作|成|做|真|面|场|众|着|上|选|任|值|班|差|官|兵|妈|爸|守|小)[^。！？；，、\n—]{2,16}的时候"),
     ),
     ("生硬身份引导「作为一个」", re.compile(r"作为一个")),
 )
@@ -260,6 +261,21 @@ ZH_TITLE_SUFFIXES: tuple[str, ...] = tuple(sorted((
     "兄", "弟", "姐", "妹", "叔", "伯", "婶", "姨", "爷", "奶", "哥",
 ), key=len, reverse=True))
 ZH_TITLE_PREFIXES: tuple[str, ...] = ("老", "小", "阿")
+# 句首高频副词/连词/动词 + 独立主格 I（如 Like I / Sometimes I / When I）并非罗马数字专名
+TERM_DRIFT_LEAD_BEFORE_I = frozenset({
+    "like", "sometimes", "when", "while", "because", "if", "though", "although",
+    "once", "until", "unless", "before", "after", "since", "maybe", "perhaps",
+    "well", "now", "then", "so", "and", "but", "or", "yet", "still", "just",
+    "even", "only", "actually", "honestly", "basically", "usually", "normally",
+    "here", "there", "where", "why", "how", "what", "who", "that", "this",
+    "whatever", "whenever", "wherever", "wait", "guess", "wish", "hope",
+    "think", "know", "mean", "swear", "promise", "bet", "wonder", "sure",
+})
+# 极少数 2 字中文文化穿越词在口语/时间词里易发生边界碰撞，需上下文正则守卫
+WORLDVIEW_TERM_REGEX_OVERRIDES: dict[str, str] = {
+    "如来": r"(?<![不假突犹])如来(?![得临袭])",
+    "月老": r"(?<![个上本每几多半整岁])月老(?![妈爸婆公人师板头太虎鼠鹰旧化去是早远大小实练])",
+}
 
 # --- 6. 可选 --worldview non-cn 文化穿越词精选词表（高确信中式历史人物/神话仙佛/古诗名句，避开通用成语）---
 NON_CN_ANACHRONISM_TERMS: tuple[str, ...] = (
@@ -1003,6 +1019,8 @@ def _detect_term_drift(
             words = tok.split()
             if len(words) > 4:
                 continue
+            if len(words) == 2 and words[1] == "i" and (words[0] in TERM_DRIFT_COMMON_EN or words[0] in TERM_DRIFT_LEAD_BEFORE_I):
+                continue
             if len(words) > 1 and all(w in TERM_DRIFT_COMMON_EN for w in words):
                 continue
             if tok not in seen_raw:
@@ -1038,7 +1056,7 @@ def _detect_term_drift(
     term_index = _build_longest_span_term_index(term_catalog)
 
     # 决定分片维度：若存在多个 pack_id 则按 pack_id，否则按 file
-    pack_ids = {e["pack_id"] for e, _, _ in entry_cleaned if e["pack_id"]}
+    pack_ids = {e.get("pack_id", "") for e, _, _ in entry_cleaned if e.get("pack_id")}
     use_pack_shard = len(pack_ids) >= 2
 
     all_entry_spans: dict[str, set[str]] = {}
@@ -1048,7 +1066,7 @@ def _detect_term_drift(
     entry_entities: dict[str, set[str]] = {}
 
     for entry, orig_clean, zh_clean in entry_cleaned:
-        shard = entry["pack_id"] if use_pack_shard else entry["file"]
+        shard = entry.get("pack_id") or entry.get("file", "") if use_pack_shard else entry.get("file", "")
         spans = _candidate_cjk_spans(zh_clean, stopwords)
         all_entry_spans[entry["uid"]] = spans
         for sp in spans:
@@ -1169,6 +1187,7 @@ def _detect_term_drift(
 
         # 收集与本实体在单分片内高频共现的其他独立实体已确立的核心译名，防被误吸附
         shard_consensus: dict[str, tuple[str, str, list[str]]] = {}
+        shard_all_cores: dict[str, set[str]] = {}
         for shard, rows in eligible_shards.items():
             co_counts: Counter[str] = Counter()
             for entry, _ in rows:
@@ -1201,6 +1220,7 @@ def _detect_term_drift(
                 candidates.sort(key=lambda x: (-x[0], x[1], -x[2], x[3], x[4]))
                 _, _, _, best_core, best_sp = candidates[0]
                 shard_consensus[shard] = (best_sp, best_core, [e["uid"] for e, _ in rows[:5]])
+                shard_all_cores[shard] = {c_core for _, _, _, c_core, _ in candidates}
 
         # 多词人名/专名：收集其独立子词实体在语料中确立的译名核心，防全名在一章用姓、一章用名误报漂移
         component_cores: set[str] = set()
@@ -1216,10 +1236,21 @@ def _detect_term_drift(
                 break
             sh_a = shard_list[i]
             sp_a, core_a, uids_a = shard_consensus[sh_a]
+            cores_a = shard_all_cores.get(sh_a, {core_a})
             for j in range(i + 1, len(shard_list)):
                 sh_b = shard_list[j]
                 sp_b, core_b, uids_b = shard_consensus[sh_b]
+                cores_b = shard_all_cores.get(sh_b, {core_b})
                 if sp_a == sp_b or core_a == core_b or _shares_meaningful_overlap(sp_a, sp_b) or _shares_meaningful_overlap(core_a, core_b):
+                    continue
+                # 若两分片的合资格共识候选里已存在独立于各自胜出长短语的一致核心译名
+                # （例如某分片因同事件长重复句胜出而遮蔽了真实专名，但不放过 科文/柯文 共享子串 文 或 铁望要塞/铁守要塞 共享 要塞），不报假漂移
+                shared_independent = [
+                    c for c in (cores_a & cores_b)
+                    if (c == core_a or set(c).isdisjoint(set(core_a)))
+                    and (c == core_b or set(c).isdisjoint(set(core_b)))
+                ]
+                if shared_independent:
                     continue
                 if component_cores and set(core_a).isdisjoint(set(core_b)) and (core_a in component_cores or core_b in component_cores):
                     continue
@@ -1339,7 +1370,7 @@ def lint_corpus(
         ]
         if wv_terms:
             wv_sorted = sorted(wv_terms, key=len, reverse=True)
-            worldview_re = re.compile("|".join(re.escape(t) for t in wv_sorted))
+            worldview_re = re.compile("|".join(WORLDVIEW_TERM_REGEX_OVERRIDES.get(t, re.escape(t)) for t in wv_sorted))
 
     findings: list[Row] = []
     variant_hits: dict[tuple[str, str], dict[str, list[str]]] = {
@@ -1550,7 +1581,18 @@ def render_markdown(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="对翻译语料执行 100% 确定性风格与一致性 Lint 检查。")
     parser.add_argument("--packs-dir", type=Path, default=None, help="模式 A：build_web_packs.py 输出包目录")
     parser.add_argument("--trans-dir", type=Path, default=None, help="模式 A：译文输出目录（pack_*_out.json）")

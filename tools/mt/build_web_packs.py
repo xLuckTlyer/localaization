@@ -48,8 +48,18 @@ MARK_RE = re.compile(
 PAREN_NOTE_RE = re.compile(r"\s*[\(（][^\)）]*[\)）]")
 UI_NOTE_RE = re.compile(r"(?i)(?:^|[\s,;/、，；])(?:ui|hud|menu|button|ui用|界面|菜单|按钮|按键|控件)(?:$|[\s,;/、，；])")
 UI_FILE_RE = re.compile(r"(?i)(?:^|[/_-])(ui|hud|menu|tooltip|tooltips|tutorial|tutorials|achievement|achievements|dictionary|airlocalization|interface|strings_ui)")
-DEFAULT_GROUP_RE = re.compile(r"^([A-Za-z0-9]+_[A-Za-z0-9-]{4,})_")
+DEFAULT_GROUP_RE = re.compile(r"^(?:([A-Za-z0-9]+_[A-Za-z0-9-]{4,})_|([^:\s]+:[^:\s]+:[^:\s]+):)")
 HTML_CONTEXT_RE = re.compile(r"<(?:div|span|p|br|strong|em|b|i|img|table|tr|td|a|style)\b", re.IGNORECASE)
+
+
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
 
 POLISH_BASELINE = """## 通用中文润色基线（仅作参考）
 - 官方公告和项目风格指南始终优先于本基线，例如窄 UI 指定使用半角括号或半角省略号时从其规定。
@@ -287,11 +297,16 @@ def classify_term(
       - tier: 'strict'（硬术语/专名）或 'context'（语境敏感/易误匹配通用词）
       - scope: 'ui'（显式界面/机制标注）或 'all'
     """
+    explicit_tier = str(raw_term.get("tier") or "").strip().lower()
     note = str(raw_term.get("note") or "").strip()
     pos = str(raw_term.get("pos") or "").strip().lower()
     primary = aliases[0] if aliases else ""
+    scope = "ui" if UI_NOTE_RE.search(note) else "all"
 
-    if UI_NOTE_RE.search(note):
+    if explicit_tier in ("strict", "context"):
+        return explicit_tier, scope
+
+    if scope == "ui":
         return "context", "ui"
 
     # 斜杠包裹专名（如 /灯塔/、/领队/、/斥候/）属于高辨识度世界观专词，豁免短小写词降级
@@ -597,12 +612,14 @@ def build_prompt_texts(
         body_lines.extend(f"- {json.dumps(card, ensure_ascii=False)}" for card in matched_voices)
         body_lines.append("")
 
+    unique_files = {str(it.get("file") or "") for it in items}
+    single_file = next(iter(unique_files)) if len(unique_files) == 1 else ""
+
     payload_items: list[dict[str, Any]] = []
     for it in items:
-        entry: dict[str, Any] = {
-            "uid": it["uid"],
-            "file": it["file"],
-        }
+        entry: dict[str, Any] = {"uid": it["uid"]}
+        if not single_file:
+            entry["file"] = it["file"]
         if include_key and it.get("key") and it["key"] != it["uid"]:
             entry["key"] = it["key"]
         entry["original"] = it["original"]
@@ -618,9 +635,19 @@ def build_prompt_texts(
             entry["existing_draft"] = hint
         payload_items.append(entry)
 
-    body_lines.append("### 待处理条目（JSON）")
+    if single_file:
+        body_lines.append(f"### 待处理条目（JSON，所属文件：`{single_file}`）")
+    else:
+        body_lines.append("### 待处理条目（JSON）")
     body_lines.append("```json")
-    body_lines.append(json.dumps(payload_items, ensure_ascii=False, indent=2))
+    if payload_items:
+        compact_rows = ",\n".join(
+            "  " + json.dumps(entry, ensure_ascii=False, separators=(", ", ": "))
+            for entry in payload_items
+        )
+        body_lines.append("[\n" + compact_rows + "\n]")
+    else:
+        body_lines.append("[]")
     body_lines.append("```")
     body_lines.append("")
     if mode == "audit":
@@ -717,7 +744,11 @@ def extract_group_id(item: dict[str, Any], group_re: re.Pattern[str] | None) -> 
     m = group_re.search(key)
     if not m:
         return None
-    return m.group(1) if m.lastindex else m.group(0)
+    if m.lastindex:
+        for grp in m.groups():
+            if grp is not None:
+                return grp
+    return m.group(0)
 
 
 def chunk_items(
@@ -811,6 +842,7 @@ def select_pilot_subset(items: list[dict[str, Any]], limit: int, mode: str) -> l
 
 
 def main() -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="切分待译/待校词条、分级动态匹配术语并生成网页端/API 提示词包。")
     parser.add_argument(
         "--strings",
@@ -964,6 +996,7 @@ def main() -> int:
         print(f"初稿覆盖（--drafts-dir）：命中 {draft_hits} 条，沿用快照 {snapshot_fallbacks} 条。")
     if args.dedup:
         mark_duplicates(chosen)
+    grouped_items = sum(1 for item in chosen if extract_group_id(item, group_re) is not None)
     chunks = chunk_items(chosen, max_items=args.max_items, max_words=args.max_words, group_re=group_re)
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -1118,6 +1151,7 @@ def main() -> int:
             "eligible_words": total_eligible_words,
             "selected_items": len(chosen),
             "selected_words": chosen_words,
+            "grouped_items": grouped_items,
             "pack_count": len(chunks),
             "total_terms_loaded": len(compiled_terms),
             "est_input_tokens_full_total": total_in_full,
@@ -1139,7 +1173,7 @@ def main() -> int:
     print(
         f"切批完成（mode={args.mode}）：{args.out_dir}\n"
         f"  输入文件数：{len(string_paths)} | 符合条件全量：{total_eligible} 条 / {total_eligible_words:,} 英文词\n"
-        f"  本轮切包范围：{len(chosen)} 条 / {chosen_words:,} 英文词 → 共 {len(chunks)} 包\n"
+        f"  本轮切包范围：{len(chosen)} 条 / {chosen_words:,} 英文词 → 共 {len(chunks)} 包（事件分组命中 {grouped_items}/{len(chosen)} 条）\n"
         f"  本轮估算 Token：完整提示词输入 ~{total_in_full:,} | Gem 模式输入 ~{total_in_gem:,} | 预期输出 ~{total_out_est:,}\n"
         f"  输入构成估算：原文 ~{input_breakdown['original_tokens']:,} | context ~{input_breakdown['context_tokens']:,}（{ctx_ratio:.2f}x 原文）"
         f" | 现译 ~{input_breakdown['existing_draft_tokens']:,} | 标记提示 ~{input_breakdown['preserve_marks_tokens']:,}"

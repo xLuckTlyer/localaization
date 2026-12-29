@@ -2720,6 +2720,205 @@ class TestMtV18Quality(unittest.TestCase):
         )
         self.assertIn("dry-run total pending=1 skipped=1 estimated tokens:", dry_resume.stdout)
 
+    def test_audit_export_patch_pending_adjudication_and_render_script_compat(self) -> None:
+        # 构造 4 条已译稿：1 条带保留末尾换行的 must_fix、1 条带剧烈缩句的 polish、
+        # 1 条同时有空建议 must_fix + 非空 polish 冲突的 uid、1 条重复 uid 冲突
+        rows = [
+            {"id": 101, "file": "ch1.json", "key": "ch1:ev1:l1", "original": "Keep 5 shields ready.\n", "translation": "准备好5面盾牌。\n", "stage": 1},
+            {"id": 102, "file": "ch1.json", "key": "ch1:ev1:l2", "original": "Walk slowly along the ridge until the morning mist clears from the valley.", "translation": "沿着山脊缓缓前行，直到清晨的薄雾从山谷间彻底散去为止。", "stage": 1},
+            {"id": 103, "file": "ch1.json", "key": "ch1:ev1:l3", "original": "Chief Steward Anna arrives.", "translation": "首席内务官安娜到了。", "stage": 1},
+            {"id": 104, "file": "ch1.json", "key": "ch1:ev1:l4", "original": "Hold the line.", "translation": "守住防线。", "stage": 1},
+        ]
+        src = self.save("audit_export_src.json", rows)
+        packs_dir = self.root / "audit_export_packs"
+        self.run_cli(
+            "build_web_packs.py", "--strings", src, "--mode", "audit",
+            "--max-items", "10", "--out-dir", packs_dir, expected=0,
+        )
+        audit_dir = self.root / "audit_export_out"
+        audit_dir.mkdir(parents=True, exist_ok=True)
+        audit_resp = {
+            "pack_id": "pack_001",
+            "checked_count": 4,
+            "findings": [
+                {"uid": "101", "severity": "must_fix", "category": "mistranslation", "issue": "译名笔误", "suggestion": "保持5面护盾就绪。\n"},
+                {"uid": "102", "severity": "polish", "category": "tone", "issue": "过度精简示例", "suggestion": "沿山脊走到雾散。"},
+                {"uid": "103", "severity": "must_fix", "category": "term", "issue": "安娜与另一角色撞名，待人裁定译名", "suggestion": ""},
+                {"uid": "103", "severity": "polish", "category": "tone", "issue": "顺带润色（不得绕过同条 pending 溜进补丁）", "suggestion": "首席内务官安娜抵达了。"},
+                {"uid": "104", "severity": "polish", "category": "tone", "issue": "建议一", "suggestion": "死守防线。"},
+                {"uid": "104", "severity": "polish", "category": "tone", "issue": "建议二", "suggestion": "稳住防线。"},
+            ],
+        }
+        (audit_dir / "pack_001_audit.json").write_text(json.dumps(audit_resp, ensure_ascii=False), encoding="utf-8")
+
+        patch_out = self.root / "exported" / "audit_patch.json"
+        res = self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--audit-dir", audit_dir,
+            "--export-patch", patch_out, expected=0,
+        )
+        self.assertIn("待人裁建议", res.stdout)
+        summary = self.load(audit_dir / "audit_summary.json")
+        self.assertEqual(summary["pending_adjudication"], 1)
+        self.assertEqual(summary["pending_must_fix"], 1)
+        report_md = (audit_dir / "audit_report.md").read_text(encoding="utf-8")
+        self.assertIn("待人裁建议", report_md)
+
+        patch_data = self.load(patch_out)
+        pending_data = self.load(patch_out.with_name("audit_patch_pending.json"))
+        # 101 & 102 进入候选补丁；103(空建议 + 同条冲突 polish) 与 104(重复 uid 冲突×2) 全部分流到 pending
+        self.assertEqual([p["uid"] for p in patch_data["patches"]], ["101", "102"])
+        p101 = next(p for p in patch_data["patches"] if p["uid"] == "101")
+        self.assertEqual(p101["new"], "保持5面护盾就绪。\n")
+        self.assertEqual(p101["anomalies"], [])
+        self.assertEqual(patch_data["flagged_anomaly_count"], 1)
+        p102 = next(p for p in patch_data["patches"] if p["uid"] == "102")
+        self.assertIn("shrink_ratio_low", p102["anomalies"])
+        pending_reasons = {(p["uid"], p["pending_reason"]) for p in pending_data["pending"]}
+        self.assertIn(("103", "empty_suggestion"), pending_reasons)
+        self.assertIn(("103", "conflict_with_pending"), pending_reasons)
+        self.assertIn(("104", "duplicate_uid_conflict"), pending_reasons)
+        self.assertEqual(pending_data["pending_must_fix_count"], 1)
+
+        # --patch-severity must_fix 仅导出 must_fix 候选
+        must_out = self.root / "exported" / "must_only.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--audit-dir", audit_dir,
+            "--export-patch", must_out, "--patch-severity", "must_fix", expected=0,
+        )
+        self.assertEqual([p["uid"] for p in self.load(must_out)["patches"]], ["101"])
+
+        # 验证导出的 patch JSON 可直接被 render_script.py apply --patch 无缝消费且保留末尾换行
+        script_md = self.root / "script.md"
+        self.run_cli(
+            "render_script.py", "export", "--strings", src, "--out", script_md, expected=0,
+        )
+        v2_file = self.root / "v2_strings.json"
+        self.run_cli(
+            "render_script.py", "apply",
+            "--patch", must_out,
+            "--manifest", self.root / "script.manifest.json",
+            "--target", src,
+            "--out", v2_file,
+            expected=0,
+        )
+        v2_rows = {str(r["id"]): r["translation"] for r in self.load(v2_file)}
+        self.assertEqual(v2_rows["101"], "保持5面护盾就绪。\n")
+        self.assertEqual(v2_rows["103"], "首席内务官安娜到了。")
+
+        # --export-patch 不能用于 --trans-dir
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--trans-dir", audit_dir,
+            "--report", self.root / "bad.json", "--export-patch", patch_out, expected=2,
+        )
+
+    def test_colon_group_explicit_term_tier_compact_prompt_and_longest_span_masking(self) -> None:
+        terms = [
+            {"id": 1, "term": "Calm", "translation": "宁静期", "tier": "context", "caseSensitive": True},
+            {"id": 2, "term": "Royal Straight of 3", "translation": "三连皇家顺", "caseSensitive": False},
+            {"id": 3, "term": "Straight of 3", "translation": "三连顺", "caseSensitive": False},
+        ]
+        # 冒号三段事件命名空间：evA 3 条 + evB 3 条，max_items=4 时整组保护不腰斩
+        rows = [
+            {"id": 1, "file": "story_a.json", "key": "ns:story_a:evA:l1", "stage": 1, "original": "Calm lane leads to Royal Straight of 3."},
+            {"id": 2, "file": "story_a.json", "key": "ns:story_a:evA:l2", "stage": 1, "original": "Continue along the lane."},
+            {"id": 3, "file": "story_a.json", "key": "ns:story_a:evA:l3", "stage": 1, "original": "Reach the door."},
+            {"id": 4, "file": "story_a.json", "key": "ns:story_a:evB:l1", "stage": 1, "original": "Second scene starts."},
+            {"id": 5, "file": "story_a.json", "key": "ns:story_a:evB:l2", "stage": 1, "original": "Check the card."},
+            {"id": 6, "file": "story_a.json", "key": "ns:story_a:evB:l3", "stage": 1, "original": "Finish scene."},
+        ]
+        t_path = self.save("colon_terms.json", terms)
+        s_path = self.save("colon_rows.json", rows)
+        packs_dir = self.root / "colon_packs"
+        res = self.run_cli(
+            "build_web_packs.py", "--strings", s_path, "--terms", t_path,
+            "--max-items", "4", "--out-dir", packs_dir, expected=0,
+        )
+        self.assertIn("事件分组命中 6/6 条", res.stdout)
+        idx = self.load(packs_dir / "index.json")
+        self.assertEqual(idx["summary"]["grouped_items"], 6)
+        p1 = self.load(packs_dir / "pack_001.json")
+        p2 = self.load(packs_dir / "pack_002.json")
+        self.assertEqual([x["uid"] for x in p1["items"]], ["1", "2", "3"])
+        self.assertEqual([x["uid"] for x in p2["items"]], ["4", "5", "6"])
+
+        # 显式 tier="context" 生效（Calm 不会被归入 strict）
+        by_term = {t["term"]: t for t in p1["matched_terms"]}
+        self.assertEqual(by_term["Calm"]["tier"], "context")
+        self.assertEqual(by_term["Royal Straight of 3"]["tier"], "strict")
+        self.assertEqual(by_term["Straight of 3"]["tier"], "strict")
+
+        # 单文件包：提示词头部声明所属文件，条目 JSON 内不再重复 "file" 字段，但 pack_001.json items 保留 "file"
+        self.assertIn("所属文件：`story_a.json`", p1["prompt_gem_body"])
+        self.assertNotIn('"file": "story_a.json"', p1["prompt_gem_body"])
+        self.assertEqual(p1["items"][0]["file"], "story_a.json")
+
+        # 最长 span 掩码：Royal Straight of 3 译作 三连皇家顺，不得再触发短子串 Straight of 3 的 W_TERM_MISSING，
+        # 且 context 档 Calm 也不触发 W_TERM_MISSING
+        rep = qc.check_pack(p1, {
+            "1": "平静的小巷通向三连皇家顺。",
+            "2": "沿着小巷继续走。",
+            "3": "抵达门口。",
+        })
+        self.assertEqual(rep["gate"], "PASS")
+        self.assertNotIn("W_TERM_MISSING", [w["code"] for w in rep["warnings"]])
+
+        # 跨术语全局最长 span 回归：Term A 虽含超长全名别名 "Captain Jonathan Vance" 及短别名 "Vance"，
+        # 在 "We arrived at Vance Manor." 中仍必须由更长的 Term B "Vance Manor" 胜出，不得被短别名遮蔽
+        cross_pack = {
+            "pack_id": "pack_cross",
+            "matched_terms": [
+                {"term": "Captain Jonathan Vance", "aliases": ["Captain Jonathan Vance", "Vance"], "translation": "凡斯上校", "tier": "strict", "caseSensitive": True},
+                {"term": "Vance Manor", "aliases": ["Vance Manor"], "translation": "凡斯庄园", "tier": "strict", "caseSensitive": True},
+            ],
+            "items": [
+                {"uid": "1", "key": "k1", "file": "c.json", "original": "We arrived at Vance Manor."},
+            ],
+        }
+        rep_ok_cross = qc.check_pack(cross_pack, {"1": "我们抵达了凡斯庄园。"})
+        self.assertEqual(rep_ok_cross["warnings"], [])
+        rep_miss_cross = qc.check_pack(cross_pack, {"1": "我们抵达了那座庄园。"})
+        self.assertEqual(
+            [(w["code"], "Vance Manor" in w["detail"]) for w in rep_miss_cross["warnings"]],
+            [("W_TERM_MISSING", True)],
+        )
+
+    def test_style_lint_30k_false_positive_guards_and_pass_c_shared_core(self) -> None:
+        # 1. L_WORLDVIEW_ANACHRONISM 边界守卫 + L_TRANSLATIONESE 假阳性守卫 + L_NEGATION_MISMATCH 自然否定
+        clean_rows = [
+            {"id": 1, "file": "a.json", "key": "k1", "original": "Let's go.", "translation": "不如来逛一圈吧。这个月老妈让我多休息。"},
+            {"id": 2, "file": "a.json", "key": "k2", "original": "Parade march.", "translation": "阅兵进行曲录音进行到一半，植物开始进行光合作用。"},
+            {"id": 3, "file": "a.json", "key": "k3", "original": "When I am governor.", "translation": "当然还早着呢——大概得等到你抱孙子的时候。我当上总督的时候再说。"},
+            {"id": 4, "file": "a.json", "key": "k4", "original": "He won't relax until dawn.", "translation": "直到天亮他才放松下来，过去的一切已化为乌有。"},
+            {"id": 5, "file": "a.json", "key": "k5", "original": "Like I said before, Sometimes I wonder.", "translation": "就像我之前说的，有时我会好奇。"},
+            {"id": 6, "file": "b.json", "key": "k6", "original": "Like I told you, Sometimes I wait.", "translation": "正如我告诉过你的，有时我会等等。"},
+            {"id": 7, "file": "a.json", "key": "k7", "original": "Like I care, Sometimes I laugh.", "translation": "我才不在乎，有时我会发笑。"},
+            {"id": 8, "file": "b.json", "key": "k8", "original": "Like I knew, Sometimes I sigh.", "translation": "我早就知道，有时我会叹气。"},
+            # Pass C 共享短核心译名（两文件均稳定译作 塔伦，但文件 A 同事件另共享更长短语「专业训练的精锐」不应触发假漂移）
+            {"id": 9, "file": "a.json", "key": "k9", "original": "Taron guards the eastern gate.", "translation": "专业训练的精锐塔伦守在东门外。"},
+            {"id": 10, "file": "a.json", "key": "k10", "original": "Taron inspects the eastern wall.", "translation": "专业训练的精锐塔伦巡查东墙。"},
+            {"id": 11, "file": "b.json", "key": "k11", "original": "Taron greets the travelers.", "translation": "塔伦向旅人们致意。"},
+            {"id": 12, "file": "b.json", "key": "k12", "original": "Taron hands over a lantern.", "translation": "塔伦递过一盏提灯。"},
+        ]
+        # 2. 确认真命中仍保留（月老庙、如来佛、真正机械当……的时候、真正弱动词进行扫描）
+        real_hit_rows = [
+            {"id": 21, "file": "c.json", "key": "k21", "original": "Old shrine.", "translation": "他跑去月老庙拜神，还念叨着如来。"},
+            {"id": 22, "file": "c.json", "key": "k22", "original": "Scan when entering.", "translation": "当飞船进入大气层的时候，系统进行扫描。"},
+        ]
+        # 直接编程调用 lint_corpus（不含 pack_id 字段，顺带校验不报 KeyError）
+        entries = [
+            {"uid": str(r["id"]), "key": r["key"], "file": r["file"], "original": r["original"], "translation": r["translation"], "context": "", "speaker": ""}
+            for r in (*clean_rows, *real_hit_rows)
+        ]
+        rep = sl.lint_corpus(entries, worldview="non-cn")
+        by_uid_code = {(f["uid"], f["code"]) for f in rep["findings"]}
+        # clean_rows 全部 0 命中（含 0 L_TERM_DRIFT 假漂移）
+        for cid in range(1, 13):
+            self.assertFalse(any(f["uid"] == str(cid) for f in rep["findings"]), msg=f"unexpected hit on uid {cid}: {rep['findings']}")
+        self.assertFalse(any(f["code"] == "L_TERM_DRIFT" for f in rep["findings"]), msg=f"unexpected drift: {rep['findings']}")
+        # real_hit_rows 精准命中
+        self.assertIn(("21", "L_WORLDVIEW_ANACHRONISM"), by_uid_code)
+        self.assertIn(("22", "L_TRANSLATIONESE"), by_uid_code)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

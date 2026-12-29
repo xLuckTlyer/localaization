@@ -12,9 +12,9 @@
 | `inspect_pz_snapshot.py` | **只读盘点**：直接读取分页 `s*.json` + `files.json` + `terms*.json`，统计按文件 × `stage` 的条数、词数与格式健康度（换行丢失 / 半角直引号 / 英文照搬），区分早期机翻底稿与人工在审稿，列出 `--key-filter` 完整事件候选 |
 | `extract_style_samples.py` | 从已校成品（默认 `stage >= 5`）按短/中/长与**文件体量平方根加权**分层抽样（多分页自动去重、样本带 `id`），同步写出 `*.meta.json` 抽样清单供盲测审计 |
 | `prescan_entities.py` | 从已校短条反查定译，预扫目标专名、抽取角色对白样本并生成声音卡模板 |
-| `build_web_packs.py` | 筛选待译/待校词条（`--mode translate\|review\|audit`，按 `stage`/文件名/`--key-filter` 过滤并默认保护逻辑组不腰斩、`--omit-key`/`--omit-context`），支持跨语种词数/词边界与 Token 估算、`index.json` 输入构成拆解与非阻断 `W_CONTEXT_BLOAT`/`W_CONTEXT_HTML` 提醒、A/B 档术语动态注入（豁免斜杠专名）、自动封签 `style_guide_sha256`、`announcements_sha256` 与可选自定义次级参考卡 `--reference-card`（封签 `reference_card_sha256`，优先级严格低于公告与风格指南） |
+| `build_web_packs.py` | 筛选待译/待校词条（`--mode translate\|review\|audit`，按 `stage`/文件名/`--key-filter` 过滤并自动识别下划线与三段冒号事件分组防腰斩、`--omit-key`/`--omit-context`），单文件包头部声明文件并用单行紧凑条目 JSON 降壳开销，支持跨语种词数/词边界与 Token 估算、`index.json` 输入构成拆解与非阻断 `W_CONTEXT_BLOAT`/`W_CONTEXT_HTML` 提醒、A/B 档术语动态注入（支持显式 `"tier": "strict"\|"context"` 与斜杠专名豁免）、自动封签 `style_guide_sha256`、`announcements_sha256` 与次级 `--reference-card` |
 | `run_mt_api.py` | 默认零联网预演（末尾汇总跨包待跑估算总 Token，纯展示不阻断）；授权执行支持 OpenAI 兼容接口与 Gemini、逐包 QA 返修、断点续跑、滚动锁表，并自动汇总独立二审报告 |
-| `qa_check.py` | 本地确定性 QA 硬门禁与审计器：按 `index.json` 顺序校验 ID 覆盖、空译文、多引擎占位符/富文本与 `&lt;tag&gt;` 计数（`--ignore-bracket-labels` 可豁免非 BBCode 可译方括号文本标签）、`<br>`/`&lt;br&gt;` 与通用换行（兼容 `\r\r\n` 并容忍孤立 `\r` 差异）、HTML 实体解码后数字核对、连续英文与非拉丁外文残留（`W_NON_LATIN_RESIDUAL`）、不含汉字译文告警（`W_ZERO_CJK_TRANSLATION`，跳过短缩写/代码/路径/`camelCase`/已知术语，`--no-zero-cjk-check` 可关）、R4 汉语拼音漏键（`W_IME_PINYIN_LEAK`）、斜杠英文/成对格式符、中文标点与空格（`--ignore-cjk-space`）及跨语种硬术语；支持 `--compare-baseline`（附配对差分 `W_NUM_WORD_DROPPED`）、`--render-diff`、`--audit-guide`（不导出时温和告警，加 `--strict-guide` 或 `--export-pz` 时指南审计失败/局部缺包均拒绝导出并返退出码 2）、`--audit-dir` 与 `--export-pz` |
+| `qa_check.py` | 本地确定性 QA 硬门禁与审计器：按 `index.json` 顺序校验 ID 覆盖、空译文、多引擎占位符/富文本与 `&lt;tag&gt;` 计数（`--ignore-bracket-labels` 可豁免非 BBCode 可译方括号文本标签）、`<br>`/`&lt;br&gt;` 与通用换行（兼容 `\r\r\n` 并容忍孤立 `\r` 差异）、HTML 实体解码后数字核对、连续英文与非拉丁外文残留（`W_NON_LATIN_RESIDUAL`）、不含汉字译文告警（`W_ZERO_CJK_TRANSLATION`，`--no-zero-cjk-check` 可关）、R4 汉语拼音漏键（`W_IME_PINYIN_LEAK`）、斜杠英文/成对格式符、中文标点与空格（`--ignore-cjk-space`）及跨语种硬术语（最长 span 原文掩码防长术语误报短子术语）；支持 `--compare-baseline`（附 `W_NUM_WORD_DROPPED`）、`--render-diff`、`--audit-guide`（`--strict-guide` 或 `--export-pz` 阻断违规/局部导出）、`--audit-dir`（支持 `--export-patch` / `--patch-severity` 导出候选补丁与独立 `*_pending.json` 待人裁分流清单）与 `--export-pz` |
 | `style_lint.py` | **全语料确定性风格精检**：支持 `--packs-dir`+`--trans-dir` 或 `--strings`（兼容 `results`/`items`/`strings`/`units`/`entries`/`terms` 容器键与 `--json-key`），检查角色禁词与敬称（`L_VOICE_FORBIDDEN`/`L_VOICE_HONORIFIC`，先剥离 `<i>...</i>` 舞台旁白）、拉丁语系否定极性（`L_NEGATION_MISMATCH` [low]）、翻译腔（`L_TRANSLATIONESE`）、错字/异体分裂（`L_TYPO_VARIANT`/`L_VARIANT_DRIFT`）、跨分片未登记专名漂移（`L_TERM_DRIFT`，最长 span 术语去重 + Pass C 降噪）及可选 `--worldview non-cn` 文化穿越词（`L_WORLDVIEW_ANACHRONISM` [low]）；默认返回 0，`--fail-on high\|medium\|low` 作门禁 |
 | `render_script.py` | **纯中文剧本导出、补丁双语核真与安全回写（v2）**：兼容 `units`/`entries`/`terms`/`strings` 容器键与 `--json-key`；`export` 默认输出零噪音 `clean` 剧本（连续选项自动合并单 `=== 选项菜单 ===` 头，支持 `--format clean\|legacy`、`--profile general\|ink`、角色/情绪映射、锁定前缀保护、极端边界 `<!-- raw:NNN -->` 自检）与旧值 `manifest.json`；`enrich-patch` 合并稀疏补丁、manifest/语料、多语种原稿（`--extra-lang` 支持 JSON/TSV）及同文件前后上下文（`--context-window`）为核真 JSON 与可选 `--render-md`；`apply` 凭双重旧值断言、锁定前缀防篡改与 `dup_of` 冲突/传播守卫安全回写 `--script` 或 `--patch` |
 | `web_workbench.html` | 单文件离线 HTML 协作工作台：双击即用，加载 `pack_*.json` 一键复制给网页 AI，贴回译文或二审结果实时校验（同步 HTML 实体解码、XML 转义标签防混用、换行归一、标点/空格与 `W_NON_LATIN_RESIDUAL`，R4 拼音表终检由 `qa_check.py` 执行）并下载 JSON |
@@ -121,10 +121,11 @@ python -B .\tools\mt\run_mt_api.py --packs-dir "$work/audit_packs" --out-dir "$w
 上面的预演不会生成审校意见。先用工作台或已获准的 API 取得各包的 `$work/audit/pack_*_audit.json`，再汇总：
 
 ```powershell
-python -B .\tools\mt\qa_check.py --packs-dir "$work/audit_packs" --audit-dir "$work/audit"
+python -B .\tools\mt\qa_check.py --packs-dir "$work/audit_packs" --audit-dir "$work/audit" `
+  --export-patch "$work/audit_patch.json" --patch-severity all
 ```
 
-查看 `audit/audit_report.md` 的必改与可选润色。格式通过不代表已采纳。拿不准的条目留待裁决；单包或累计 ≥50 条零发现时抽查原文和现译。
+查看 `audit/audit_report.md` 的必改与可选润色。格式通过不代表已采纳；加 `--export-patch` 可直接生成兼容 `render_script.py apply --patch` 的候选补丁（附缩句/数字/标签/非对白引号异常标红）与独立 `*_pending.json` 待人裁/冲突分流清单，严禁静默跳过待人裁项。单包或累计 ≥50 条零发现时抽查原文和现译。
 
 #### 核对上下文，裁决后另建新版
 
