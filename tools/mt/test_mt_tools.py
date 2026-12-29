@@ -2885,7 +2885,7 @@ class TestMtV18Quality(unittest.TestCase):
     def test_style_lint_30k_false_positive_guards_and_pass_c_shared_core(self) -> None:
         # 1. L_WORLDVIEW_ANACHRONISM 边界守卫 + L_TRANSLATIONESE 假阳性守卫 + L_NEGATION_MISMATCH 自然否定
         clean_rows = [
-            {"id": 1, "file": "a.json", "key": "k1", "original": "Let's go.", "translation": "不如来逛一圈吧。这个月老妈让我多休息。"},
+            {"id": 1, "file": "a.json", "key": "k1", "original": "Let's go.", "translation": "不如来逛一圈吧，比如来到这里看看。这个月老妈让我多休息。"},
             {"id": 2, "file": "a.json", "key": "k2", "original": "Parade march.", "translation": "阅兵进行曲录音进行到一半，植物开始进行光合作用。"},
             {"id": 3, "file": "a.json", "key": "k3", "original": "When I am governor.", "translation": "当然还早着呢——大概得等到你抱孙子的时候。我当上总督的时候再说。"},
             {"id": 4, "file": "a.json", "key": "k4", "original": "He won't relax until dawn.", "translation": "直到天亮他才放松下来，过去的一切已化为乌有。"},

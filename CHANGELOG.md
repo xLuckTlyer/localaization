@@ -5,7 +5,7 @@
 ## [Unreleased]
 
 - **审校收尾主动回查与超大语料多波次纪律**：接入汇总裁决方主动回查同类漏错与已采纳误改（`AGENTS.md` / `skills/s3` / `knowledge/translation-audit-checklist.md`）；补齐超大语料（>5,000 条）波次间术语回灌、`待人裁`非静默拦截、收口全库精检与审校覆盖对账及 ≥200 条分级人裁规范（`knowledge/ai-mt-anti-drift.md`）。
-- **S1/S5 与 Unity Mono 实盘经验升级**：S1 新增第 0 步既有补丁与社区生态摸底（仅查结构禁搬译文）、外置表与场景硬编码双面盘点；明确字体「能显示门（S1/S2）」与「好看门（S5）」两段解耦，**严禁用 `audit_font_metrics.py --render-strip` 离线样本条替代实机多界面选型演示**；补齐 S5 隐式拼接短条与旧存档默认名变量排查；Unity 排雷卡新增内置 `NotoSansTC > NotoSansSC` 顺位热修、Unity 2021+ 运行时外部 `.ttf` 与 `F8` 热切对比、Harmony 签名与 `LogOutput.log` 核查及 Windows 文档目录解析。
+- **S1/S5 与 Unity Mono 实盘经验升级**：S1 新增第 0 步既有补丁与社区生态摸底（仅查结构禁搬译文）、外置表与场景硬编码双面盘点；明确字体「能显示门（S1/S2）」与「好看门（S5）」两段解耦，**严禁用 `audit_font_metrics.py --render-strip` 离线样本条替代实机多界面选型演示**；补齐 S5 隐式拼接短条与旧存档默认名变量排查；Unity 排雷卡新增内置 `NotoSansTC > NotoSansSC` 顺位热修、Unity 2021+ 运行时外部 `.ttf` 与 `F8` 热切对比、重描边白字材质回退副本校准与弧形字刷新、延迟 `.cctor()` Harmony 钩子、跨 Shell `.NET SHA256` 及 Windows 文档目录解析。
 - **MT 工具链与字体体检修复**：`qa_check.py` 新增 `--audit-dir --export-patch`（自动输出兼容 `render_script.py` 的候选补丁与独立 `*_pending.json` 待人裁分流清单，附异常标红）与硬术语最长 span 原文掩码；`build_web_packs.py` 支持三段冒号事件分组、术语显式 `"tier"` 覆写及单文件紧凑提示词降壳开销；`style_lint.py` 修复 `如来`/`月老`/`进行曲`/`当……的时候` 边界假阳性、Pass C 共享短核心与句首 `... I` 误报及 `pack_id` 缺省键异常；四脚本统一 Windows UTF-8 输出防乱码，`audit_font_metrics.py` 标尺图硬印内部排雷声明。
 - **试校与合稿**：照抄原文的现译不再被误报为改动；二审报告区分格式通过与采纳，批量零发现提示抽查。预演只列拟改，正式写入后回读一致才生成实改卡。
 - **离线示例**：首页与 CI 共用[同一条命令](examples/README.md)，从 5 条虚构交稿回放到 3 项建议、2 条实改和新版复检；修正手册试点包、交稿和导出目录不一致。

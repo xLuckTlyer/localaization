@@ -57,7 +57,7 @@
 - **已知死路**：只给默认字体挂一次回退，覆盖不了控件专用字体和运行时生成的材质。
 - **造轮子做法**：依次检查 `TMP_Settings.fallbackFontAssets`、默认资产的 `fallbackFontAssetTable`、每个控件实际使用的字体资产，去重挂载并避免循环。按目标版本枚举 `TMP_MaterialManager` 的材质工厂（TMP 2.1 可核对六处），用 Harmony postfix 只处理目标图集的返回材质。定期补查新增资产和副本，不逐帧改风格。更换插件前先退出游戏以释放文件。
 - **通关断言**：冷启动、跨场景、首次打开弹窗和重复打开后，`Player.log` 中目标字形缺失及方框替代告警均为零。实际截图中文字可读，原字体的拉丁字符和样式未被误换。
-- **内置多套 CJK 动态字体回退顺位（TC 压 SC）与 Unity 2021+ 运行时外部字体/贴图**：即使游戏已内置 `NotoSansSC` 与 `NotoSansTC` 动态 `TMP_FontAsset`，仍须核对 `TMP_Settings.fallbackFontAssets` 与各主字体 `fallbackFontAssetTable` 顺序；若 TC 排在 SC 前，简繁共用字与标点会被截胡致港台居中浮高。Unity Mono 下可用轻量运行时插件将 SC 调至 TC 前、对动态 TC 调 `ClearFontAssetData(true)` 并刷新活动 `TMP_Text` 零外带字库根治。Unity 2021+ 支持 `TMP_FontAsset.CreateFontAsset(new Font(ttfPath), ...)` 直接动态加载经校准/修绕向的外部开源 `.ttf`（可配正文 Regular + 粗体 Medium 双字重，拉丁沿用原主字体），并可在伴侣插件内挂热键（如 `F8`）实时循环切换「原版英文 → 内置字体 → 各候选字体」供 S5 实机对比；Addressables 含字贴图可挂游戏资源加载入口（如 Addressables 加载回调）运行时从 Mod 目录替换，零改原 `.bundle`。
+- **内置多套 CJK 动态字体回退顺位（TC 压 SC）与 Unity 2021+ 运行时外部字体/贴图**：即使游戏已内置 `NotoSansSC` 与 `NotoSansTC` 动态 `TMP_FontAsset`，仍须核对 `TMP_Settings.fallbackFontAssets` 与各主字体 `fallbackFontAssetTable` 顺序；若 TC 排在 SC 前，简繁共用字与标点会被截胡致港台居中浮高，可用轻量运行时插件将 SC 调至 TC 前、对动态 TC 调 `ClearFontAssetData(true)` 并刷新活动 `TMP_Text` 根治。Unity 2021+ 支持 `TMP_FontAsset.CreateFontAsset(new Font(ttfPath), ...)` 直接动态加载经校准/修绕向的外部开源 `.ttf`（可配正文 Regular + 粗体 Medium 双字重，拉丁沿用原主字体），并可在伴侣插件内挂热键（如 `F8`）实时循环切换「原版英文 → 内置字体 → 各候选字体」供 S5 实机对比；若原版粗描边白字材质（`_OutlineWidth=0.30~0.44`）令外部动态中文字发灰发黑，须对齐原生采样并复用完整版 `TextMeshPro/Distance Field` Shader，同时挂 `TMP_MaterialManager.GetFallbackMaterial` Postfix 仅收细动态回退副本描边并微膨 `_FaceDilate`；热切 `ForceMeshUpdate` 后同步刷新弧形文字组件（如 `TextCurver`），`OnGUI` 提示条须用 `Font.CreateDynamicFontFromOSFont` 避免空框。Addressables 含字贴图可挂游戏资源加载入口（如 Addressables 加载回调）运行时从 Mod 目录替换，零改原 `.bundle`。
 
 ## 8. 译文完整，格式或实机判定仍出错
 
@@ -70,5 +70,5 @@
 
 - **适用条件**：用 Roslyn `csc.dll` 离线编译 BepInEx 插件，或无界面快速验插件加载。
 - **已知死路**：直接用 `csc.dll` 会丢 csproj 自动生成的 `AssemblyInfo`，使版本退化为 `0.0.0.0`；`-batchmode -nographics` 下 Unity 只到 BepInEx 预加载、不触发插件 Chainloader。
-- **造轮子做法**：显式编入 `AssemblyInfo.cs` 并核验 `AssemblyName.Version`；引用 DLL 按目标 `Managed/` 实有文件选取（勿假定均带 `netstandard.dll`）。写 Harmony/反射钩子前先直接反射核验 `Managed/*.dll` 精确方法签名，首跑后即查 `BepInEx\LogOutput.log` 有无 `[Warning: HarmonyX]` 防钩子静默失效。安装本地 Mod 至 Windows 文档目录时统一查 `[Environment]::GetFolderPath('MyDocuments')`，勿硬编码默认用户文档路径（可能已重定向至其他盘符）。插件真实加载验收须正常启动至主菜单核对日志。
+- **造轮子做法**：显式编入 `AssemblyInfo.cs` 并核验 `AssemblyName.Version`；引用 DLL 按目标 `Managed/` 实有文件选取（勿假定均带 `netstandard.dll`）。写 Harmony/反射钩子前先直接反射核验 `Managed/*.dll` 精确方法签名，首跑后即查 `BepInEx\LogOutput.log` 有无 `[Warning: HarmonyX]` 防钩子静默失效；静态构造 `.cctor()` 依赖未加载数据表的类须延迟至数据加载 Postfix 挂载，避免 `Awake()` 触发 `TypeInitializationException`。安装本地 Mod 至 Windows 文档目录时统一查 `[Environment]::GetFolderPath('MyDocuments')`，勿硬编码默认用户文档路径（可能已重定向至其他盘符）；跨 Shell 校验哈希统一用纯 .NET `SHA256.Create()` 防 `Get-FileHash` 受 `PSModulePath` 影响，卸载器同步清理插件自生调试日志。插件真实加载验收须正常启动至主菜单核对日志。
 - **通关断言**：DLL `AssemblyName.Version` 正确，主菜单日志确认 Chainloader 已加载插件。
