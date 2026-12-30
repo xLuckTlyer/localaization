@@ -40,6 +40,7 @@ $cases = @(
     @{ Group = 'MT';        Name = 'mt_tools';            Kind = 'py';  Args = @('-B', 'tools/mt/test_mt_tools.py') },
     @{ Group = 'MT';        Name = 'render_script';       Kind = 'py';  Args = @('-B', 'tools/mt/test_render_script.py') },
     @{ Group = 'Font';      Name = 'font_tools';          Kind = 'py';  Args = @('-B', 'tools/utils/test_font_tools.py') },
+    @{ Group = 'Font';      Name = 'build_font_gallery';  Kind = 'py';  Args = @('-B', 'tools/utils/test_build_font_gallery.py') },
     @{ Group = 'Playtest';  Name = 'playtest_companion';  Kind = 'py';  Args = @('-B', 'tools/utils/playtest_companion/tests/test_playtest_companion.py') },
     @{ Group = 'Recipes';   Name = 'renpy_tools';         Kind = 'py';  Args = @('-B', 'recipes/renpy-embedded-sample/test_renpy_tools.py', '-v') },
     @{ Group = 'Recipes';   Name = 'godot_pck_tool';      Kind = 'py';  Args = @('-B', 'recipes/godot4-ink-sample/test_pck_tool.py') },

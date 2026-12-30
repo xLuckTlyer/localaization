@@ -385,6 +385,9 @@ def render_prompt(
     dedup_dropped: int,
     terms: list[dict[str, Any]],
     min_stage: int,
+    *,
+    is_fallback: bool = False,
+    requested_min_stage: int | None = None,
 ) -> str:
     by_bucket: dict[str, int] = defaultdict(int)
     by_file: dict[str, int] = defaultdict(int)
@@ -399,14 +402,30 @@ def render_prompt(
     marks_str = "、".join(covered_marks) if covered_marks else "（本批样本未出现明显代码变量/富文本标签，只需明确段落换行与标点保位原则）"
 
     lines: list[str] = [
-        "# 任务：从既有精校中英对照成品中反向提炼《本地化风格指南》",
+        "# 任务：从既有译文样本中反向提炼《本地化风格指南》" if is_fallback else "# 任务：从既有精校中英对照成品中反向提炼《本地化风格指南》",
         "",
-        "你是一名资深游戏本地化总校。下面提供的是本项目已人工精校通过（`stage >= "
-        f"{min_stage}`）的分层抽样中英对照成品（共 {len(samples)} 条，约 {total_words} 英文词，"
-        f"抽取自 {total_reviewed} 条去重后候选已校对条目"
-        + (f"，抽样前已自动去重 {dedup_dropped} 条重复原文" if dedup_dropped else "")
-        + "）。",
-        "",
+    ]
+    if is_fallback:
+        req = requested_min_stage if requested_min_stage is not None else min_stage
+        lines.extend([
+            f"> **现状采样（非已核准终稿）**：项目无 `stage >= {req}` 已核准样本，本次按 `--fallback-stage {min_stage}` 采样现役译文，仅用于反推既有定译与漂移，不作绝对正误金标准。",
+            "",
+            f"你是一名资深游戏本地化总校。下面提供的是本项目现役译文（`stage >= {min_stage}`，**非已核准终稿**）的分层抽样中英对照样本（共 {len(samples)} 条，约 {total_words} 英文词，"
+            f"抽取自 {total_reviewed} 条去重后候选条目"
+            + (f"，抽样前已自动去重 {dedup_dropped} 条重复原文" if dedup_dropped else "")
+            + "）。",
+            "",
+        ])
+    else:
+        lines.extend([
+            "你是一名资深游戏本地化总校。下面提供的是本项目已人工精校通过（`stage >= "
+            f"{min_stage}`）的分层抽样中英对照成品（共 {len(samples)} 条，约 {total_words} 英文词，"
+            f"抽取自 {total_reviewed} 条去重后候选已校对条目"
+            + (f"，抽样前已自动去重 {dedup_dropped} 条重复原文" if dedup_dropped else "")
+            + "）。",
+            "",
+        ])
+    lines.extend([
         "## 你的输出目标",
         "请深度分析这些对照样本，提炼出一份**简练、可直接作为后续 AI 翻译/试校系统指令（System Prompt / Gem）的《本地化风格指南》**（建议总字数控制在 1200–2500 中文字以内），包含以下六个部分：",
         "",
@@ -431,7 +450,7 @@ def render_prompt(
         f"- 已检出格式标记：{marks_str}",
         "- 文件来源：" + "、".join(f"`{k}` ({v}条)" for k, v in sorted(by_file.items())),
         "",
-    ]
+    ])
 
     if terms:
         lines.append("## 术语表结构样例（仅展示前 8 条，全量由脚本动态注入）")
@@ -466,7 +485,18 @@ def render_prompt(
     return "\n".join(lines)
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="从 ParaTranz 已校对成品分层抽样，生成风格指南提炼提示词包。")
     parser.add_argument(
         "--strings",
@@ -477,6 +507,7 @@ def main() -> int:
     parser.add_argument("--files", type=Path, default=None, help="可选：ParaTranz 文件列表 JSON（files.json），用于将 fileId 映射为文件名")
     parser.add_argument("--terms", nargs="*", default=[], help="可选：一个或多个 ParaTranz 术语分页 JSON（支持通配符）")
     parser.add_argument("--min-stage", type=int, default=5, help="认定为“人工已校成品”的最低 stage（默认 5）")
+    parser.add_argument("--fallback-stage", type=int, default=None, help="可选：当无 stage >= --min-stage 样本时回退至此 stage 做现状采样（会标注非已核准终稿）")
     parser.add_argument("--file-filter", default="", help="可选：只从文件名包含此子串/正则的文件中抽样")
     parser.add_argument("--max-samples", type=int, default=60, help="最多抽样条数（默认 60）")
     parser.add_argument("--max-words", type=int, default=10000, help="抽样总英文词数上限（默认 10000）")
@@ -490,40 +521,62 @@ def main() -> int:
     terms = load_terms(args.terms) if args.terms else []
     file_re = re.compile(args.file_filter, re.IGNORECASE) if args.file_filter else None
 
-    candidates: list[dict[str, Any]] = []
-    seen_origs: set[str] = set()
-    dedup_dropped = 0
-
-    for item in raw_items:
-        try:
-            stage = int(item.get("stage", 0) or 0)
-        except (TypeError, ValueError):
-            stage = 0
-        if stage < args.min_stage:
-            continue
-        orig = str(item.get("original") or "").strip()
-        trans = str(item.get("translation") or "").strip()
-        if not orig or not trans or orig == trans:
-            continue
-        fname = resolve_file_name(item, file_map)
-        if file_re and not file_re.search(fname):
-            continue
-        w = word_count(orig)
-        if w == 0:
-            continue
-        if not args.no_dedup:
-            norm_orig = re.sub(r"\s+", " ", orig)
-            if norm_orig in seen_origs:
-                dedup_dropped += 1
+    def _collect_candidates(threshold_stage: int) -> tuple[list[dict[str, Any]], int]:
+        collected: list[dict[str, Any]] = []
+        seen_origs: set[str] = set()
+        dropped = 0
+        for item in raw_items:
+            try:
+                stage = int(item.get("stage", 0) or 0)
+            except (TypeError, ValueError):
+                stage = 0
+            if stage < threshold_stage:
                 continue
-            seen_origs.add(norm_orig)
-        row = dict(item)
-        row["_file"] = fname
-        row["_words"] = w
-        candidates.append(row)
+            orig = str(item.get("original") or "").strip()
+            trans = str(item.get("translation") or "").strip()
+            if not orig or not trans or orig == trans:
+                continue
+            fname = resolve_file_name(item, file_map)
+            if file_re and not file_re.search(fname):
+                continue
+            w = word_count(orig)
+            if w == 0:
+                continue
+            if not args.no_dedup:
+                norm_orig = re.sub(r"\s+", " ", orig)
+                if norm_orig in seen_origs:
+                    dropped += 1
+                    continue
+                seen_origs.add(norm_orig)
+            row = dict(item)
+            row["_file"] = fname
+            row["_words"] = w
+            collected.append(row)
+        return collected, dropped
+
+    effective_stage = args.min_stage
+    is_fallback = False
+    candidates, dedup_dropped = _collect_candidates(args.min_stage)
+    if not candidates and args.fallback_stage is not None and args.fallback_stage < args.min_stage:
+        if args.fallback_stage < 0:
+            print("错误：--fallback-stage 不能为负数。", file=sys.stderr)
+            return 1
+        effective_stage = args.fallback_stage
+        is_fallback = True
+        candidates, dedup_dropped = _collect_candidates(effective_stage)
+        print(
+            f"提示：未找到 stage >= {args.min_stage} 的已核准样本，已回退至 --fallback-stage {effective_stage} "
+            "执行现状采样（非已核准终稿，仅用于反推既有定译与漂移）。",
+            file=sys.stderr,
+        )
 
     if not candidates:
-        print(f"错误：未找到满足 stage >= {args.min_stage} 且中英非空不同的样本。", file=sys.stderr)
+        hint = (
+            "（提示：低 stage 众包项目可显式加 --fallback-stage 1 进行现状采样，仅用于反推既有定译与漂移）"
+            if args.fallback_stage is None
+            else ""
+        )
+        print(f"错误：未找到满足 stage >= {effective_stage} 且中英非空不同的样本。{hint}", file=sys.stderr)
         return 1
 
     samples = stratified_sample(candidates, max_samples=args.max_samples, max_words=args.max_words)
@@ -532,7 +585,9 @@ def main() -> int:
         total_reviewed=len(candidates),
         dedup_dropped=dedup_dropped,
         terms=terms,
-        min_stage=args.min_stage,
+        min_stage=effective_stage,
+        is_fallback=is_fallback,
+        requested_min_stage=args.min_stage,
     )
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
@@ -549,7 +604,9 @@ def main() -> int:
         "created_at_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "samples_file": args.out.name,
         "samples_sha256": hashlib.sha256(prompt_md.encode("utf-8")).hexdigest(),
-        "min_stage": args.min_stage,
+        "min_stage": effective_stage,
+        "requested_min_stage": args.min_stage,
+        "is_fallback_sample": is_fallback,
         "file_filter": args.file_filter,
         "sample_count": len(samples),
         "sample_ids": [str(s["id"]) for s in samples if s.get("id") is not None],

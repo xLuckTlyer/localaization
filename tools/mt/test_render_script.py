@@ -987,6 +987,123 @@ class TestRenderScriptV2(unittest.TestCase):
         self.assertEqual([c["uid"] for c in solo_item["context_after"]], ["u5"])
         self.assertEqual(solo_item["warnings"], [])
 
+    def test_blind_zh_patch_requires_bilingual_verification(self) -> None:
+        src = self.save("blind_src.json", [
+            {"uid": "b1", "key": "k1", "file": "ch1.json", "original": "Hold fast.", "translation": "顶住。"},
+            {"uid": "b2", "key": "k2", "file": "ch1.json", "original": "Stay calm.", "translation": "冷静。"},
+        ])
+        md = self.root / "blind.md"
+        mf = self.root / "blind.manifest.json"
+        self.run_cli("export", "--strings", src, "--out", md)
+
+        # 1. 顶层 origin=blind_zh 且未标 bilingual_verified: true -> 拒绝落盘（退出码 2）
+        p_top_unverified = self.save("p_top_unverified.json", {
+            "origin": "blind_zh",
+            "patches": [{"uid": "b1", "old": "顶住。", "new": "稳住。"}],
+        })
+        r1 = self.run_cli(
+            "apply", "--patch", p_top_unverified, "--manifest", mf, "--target", src,
+            "--out", self.root / "blocked1.json", expected=2,
+        )
+        self.assertIn("enrich-patch", r1.stderr)
+        self.assertFalse((self.root / "blocked1.json").exists())
+
+        # 2. 单条 blind_zh: true 且未标 bilingual_verified: true -> 拒绝落盘（退出码 2）
+        p_item_unverified = self.save("p_item_unverified.json", [
+            {"uid": "b1", "old": "顶住。", "new": "稳住。", "blind_zh": True},
+        ])
+        r2 = self.run_cli(
+            "apply", "--patch", p_item_unverified, "--manifest", mf, "--target", src,
+            "--out", self.root / "blocked2.json", expected=2,
+        )
+        self.assertIn("b1", r2.stderr)
+
+        # 3. 顶层 bilingual_verified: true 但某条显式 false -> 仍须拒绝落盘（退出码 2）
+        p_override_false = self.save("p_override_false.json", {
+            "origin": "blind_zh",
+            "bilingual_verified": True,
+            "patches": [
+                {"uid": "b1", "old": "顶住。", "new": "稳住。"},
+                {"uid": "b2", "old": "冷静。", "new": "沉住气。", "bilingual_verified": False},
+            ],
+        })
+        r3 = self.run_cli(
+            "apply", "--patch", p_override_false, "--manifest", mf, "--target", src,
+            "--out", self.root / "blocked3.json", expected=2,
+        )
+        self.assertIn("b2", r3.stderr)
+
+        # 4. 顶层或逐条显式 bilingual_verified: true -> 正常放行
+        p_top_ok = self.save("p_top_ok.json", {
+            "origin": "blind_zh",
+            "bilingual_verified": True,
+            "patches": [{"uid": "b1", "old": "顶住。", "new": "稳住。"}],
+        })
+        out_ok1 = self.root / "ok1.json"
+        self.run_cli("apply", "--patch", p_top_ok, "--manifest", mf, "--target", src, "--out", out_ok1, expected=0)
+        self.assertEqual(self.load(out_ok1)[0]["translation"], "稳住。")
+
+        p_item_ok = self.save("p_item_ok.json", {
+            "origin": "blind_zh",
+            "patches": [{"uid": "b2", "old": "冷静。", "new": "保持冷静。", "bilingual_verified": True}],
+        })
+        out_ok2 = self.root / "ok2.json"
+        self.run_cli("apply", "--patch", p_item_ok, "--manifest", mf, "--target", src, "--out", out_ok2, expected=0)
+        self.assertEqual(self.load(out_ok2)[1]["translation"], "保持冷静。")
+
+        # 5. 普通无 blind_zh 标记的旧补丁完全向后兼容
+        p_plain = self.save("p_plain.json", [{"uid": "b1", "old": "顶住。", "new": "守住。"}])
+        out_plain = self.root / "plain.json"
+        self.run_cli("apply", "--patch", p_plain, "--manifest", mf, "--target", src, "--out", out_plain, expected=0)
+        self.assertEqual(self.load(out_plain)[0]["translation"], "守住。")
+
+    def test_enrich_patch_preserves_blind_zh_provenance_metadata(self) -> None:
+        src = self.save("prov_src.json", [
+            {"uid": "p1", "key": "k1", "file": "ch1.json", "original": "Hold fast.", "translation": "顶住。"},
+            {"uid": "p2", "key": "k2", "file": "ch1.json", "original": "Stay calm.", "translation": "冷静。"},
+        ])
+        md = self.root / "prov.md"
+        mf = self.root / "prov.manifest.json"
+        self.run_cli("export", "--strings", src, "--out", md)
+
+        # 1. 顶层 origin="blind_zh" + 条目级 blind_zh / bilingual_verified 必须完整保留，且绝不伪造 bilingual_verified=True
+        blind_patch = self.save("prov_blind.json", {
+            "origin": "blind_zh",
+            "patches": [
+                {"uid": "p1", "old": "顶住。", "new": "稳住。", "reason": "顺读候选"},
+                {"uid": "p2", "old": "冷静。", "new": "沉住气。", "blind_zh": True, "bilingual_verified": False},
+            ],
+        })
+        out_json = self.root / "prov_enriched.json"
+        out_md = self.root / "prov_enriched.md"
+        self.run_cli(
+            "enrich-patch", "--patch", blind_patch, "--manifest", mf,
+            "--out", out_json, "--render-md", out_md, expected=0,
+        )
+        enriched = self.load(out_json)
+        self.assertEqual(enriched["origin"], "blind_zh")
+        self.assertNotIn("bilingual_verified", enriched)
+        self.assertNotIn("bilingual_verified", enriched["items"][0])
+        self.assertIs(enriched["items"][1]["blind_zh"], True)
+        self.assertIs(enriched["items"][1]["bilingual_verified"], False)
+        md_text = out_md.read_text(encoding="utf-8")
+        self.assertIn("blind_zh", md_text)
+        self.assertIn("bilingual_verified", md_text)
+
+        # 2. 普通无溯源字段的补丁保持旧 schema 不多塞字段
+        plain_patch = self.save("prov_plain.json", [{"uid": "p1", "old": "顶住。", "new": "守住。"}])
+        out_plain = self.root / "prov_plain_enriched.json"
+        out_plain_md = self.root / "prov_plain_enriched.md"
+        self.run_cli(
+            "enrich-patch", "--patch", plain_patch, "--manifest", mf,
+            "--out", out_plain, "--render-md", out_plain_md, expected=0,
+        )
+        plain_enriched = self.load(out_plain)
+        for k in ("origin", "blind_zh", "bilingual_verified"):
+            self.assertNotIn(k, plain_enriched)
+            self.assertNotIn(k, plain_enriched["items"][0])
+        self.assertNotIn("来源溯源", out_plain_md.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

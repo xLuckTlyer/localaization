@@ -48,7 +48,9 @@ MARK_RE = re.compile(
 PAREN_NOTE_RE = re.compile(r"\s*[\(（][^\)）]*[\)）]")
 UI_NOTE_RE = re.compile(r"(?i)(?:^|[\s,;/、，；])(?:ui|hud|menu|button|ui用|界面|菜单|按钮|按键|控件)(?:$|[\s,;/、，；])")
 UI_FILE_RE = re.compile(r"(?i)(?:^|[/_-])(ui|hud|menu|tooltip|tooltips|tutorial|tutorials|achievement|achievements|dictionary|airlocalization|interface|strings_ui)")
-DEFAULT_GROUP_RE = re.compile(r"^(?:([A-Za-z0-9]+_[A-Za-z0-9-]{4,})_|([^:\s]+:[^:\s]+:[^:\s]+):)")
+DEFAULT_GROUP_RE = re.compile(
+    r"^(?:([A-Za-z0-9]+_[A-Za-z0-9-]{4,})_|([^:\s]+:[^:\s]+:[^:\s]+):)|\|\|([^|\s]+)\|\|"
+)
 HTML_CONTEXT_RE = re.compile(r"<(?:div|span|p|br|strong|em|b|i|img|table|tr|td|a|style)\b", re.IGNORECASE)
 
 
@@ -554,9 +556,10 @@ def build_prompt_texts(
             "### 审校要求与输出协议",
             "1. 逐条对照 `original` 与 `existing_translation`（现译），结合 `file`、`key`、`context` 及角色声音判断语境。原文相同的条目也须分别检查。",
             "2. `must_fix`（必改）：错译、漏译、人物关系或归属译反、动作方向或否定颠倒、数字错误、硬术语不符、明确违反项目规范、占位符或标签损坏、换行丢失、文本截断等硬伤。",
-            "3. `polish`（可选润色）：语义正确但有明显翻译腔、语序生硬或无意重复。保留有意的口吻和重复，不因个人偏好改写准确自然的表达。",
-            "4. `findings` 每项仅含五个字符串字段：`uid`（本批原样字符串）、`severity`（must_fix 或 polish）、`category`（mistranslation、omission、term、tone、punctuation、format、truncation 之一）、`issue`（非空，说明具体问题和依据）、`suggestion`（优先给可直接替换的完整译文，保留标签、占位符和换行；拿不准时填空字符串，在 issue 写明待人裁的疑点）。",
-            "5. 不输出完整译文表、额外字段或 JSON 之外的说明。",
+            "3. `consistency`（可选，术语与前后一致，专供主校拍板）：未进官方硬术语表但同批/跨条目译名不统一、称谓/语气前后漂移等一致性疑点；若已明确违反硬术语表或项目硬规，仍归 `must_fix`。",
+            "4. `polish`（可选润色）：语义正确但有明显翻译腔、语序生硬或无意重复。保留有意的口吻和重复，不因个人偏好改写准确自然的表达。",
+            "5. `findings` 每项仅含五个字符串字段：`uid`（本批原样字符串）、`severity`（must_fix、consistency 或 polish，其中 consistency 可选）、`category`（mistranslation、omission、term、tone、punctuation、format、truncation 之一）、`issue`（非空，说明具体问题和依据）、`suggestion`（优先给可直接替换的完整译文，保留标签、占位符和换行；拿不准时填空字符串，在 issue 写明待人裁的疑点）。",
+            "6. 不输出完整译文表、额外字段或 JSON 之外的说明。",
         ]
     elif mode == "review":
         role_desc = "你是一名资深游戏本地化主校，请严格遵循以下《本地化风格指南》逐条审校本批英译简中稿。"
@@ -745,9 +748,7 @@ def extract_group_id(item: dict[str, Any], group_re: re.Pattern[str] | None) -> 
     if not m:
         return None
     if m.lastindex:
-        for grp in m.groups():
-            if grp is not None:
-                return grp
+        return next((g for g in m.groups() if g), m.group(0))
     return m.group(0)
 
 
@@ -873,7 +874,7 @@ def main() -> int:
     parser.add_argument("--sample-mode", choices=("sequential", "stratified"), default="sequential", help="配合 --limit-items 的取样方式（默认 sequential，stratified 均匀抽样）")
     parser.add_argument("--max-items", type=int, help="每批最大条数（默认 25；启用术语发现时默认 40）")
     parser.add_argument("--max-words", type=int, default=2500, help="每批最大英文词数（默认 2500）")
-    parser.add_argument("--group-key-regex", default="", help="可选：自定义逻辑分组正则（捕获第 1 组作为组 ID，默认自动识别 prefix_id_ 形式避免切碎事件；传 'none' 关闭）")
+    parser.add_argument("--group-key-regex", default="", help="可选：自定义逻辑分组正则（取首个非空捕获组作为组 ID，默认自动识别 prefix_id_、三段冒号与 ||<id>|| 避免切碎事件；传 'none' 关闭）")
     parser.add_argument("--omit-key", action="store_true", help="不在发给 AI 的条目中附带 key 字段（默认保留，帮助模型识别标题/选项/事件归属）")
     parser.add_argument("--omit-context", action="store_true", help="不在发给 AI 的条目中附带 context 字段（用于上游 context 误含大段 HTML 样式或重复前后文时剥离重切）")
     parser.add_argument("--include-draft-hint", action="store_true", help="translate 模式下也附带现有未校对译文作参考（review 模式默认自动附带）")

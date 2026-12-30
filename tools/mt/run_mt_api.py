@@ -48,6 +48,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--api-key-env", help="仅指定环境变量名；不指定时依次读取供应商变量和 MT_API_KEY")
     parser.add_argument("--terms", action="extend", nargs="+", default=[], help="补充官方术语表（可传多个分页或通配符）")
     parser.add_argument("--strict-newline", action="store_true")
+    parser.add_argument("--ignore-bracket-labels", action="store_true", help="对无对应闭合 [/...]、不含 '=' 且未命中保护正则的可译方括号文本标签放行（透传至翻译与二审 QA）")
+    parser.add_argument("--protect-bracket-regex", default=None, help="覆盖默认的方括号变量保护正则（默认保护 [q:...]/[var:...] 等冒号命名空间短前缀变量；传空串可关闭）")
+    parser.add_argument("--allow-extra-paired-tags", default="", help="允许译文/二审建议相对原文新增严格成对且未破坏嵌套的标签名（逗号分隔，如 b,i）")
+    parser.add_argument("--context-byte-limit", choices=("off", "auto", "utf8", "utf16le"), default="off", help="解析 context 字节上限并按指定编码校验（默认 off；透传至翻译与二审 QA）")
     parser.add_argument("--max-retries", type=int, default=2, help="每包 QA 失败后最多返修次数，默认 2")
     parser.add_argument("--http-retries", type=int, default=3, help="每次请求最多重试次数，默认 3，0 禁用")
     parser.add_argument("--retry-base-delay", type=float, default=5.0, help="指数退避初始秒数，默认 5")
@@ -62,10 +66,29 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         parser.error("等待秒数必须非负且有限")
     if args.api_key_env is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", args.api_key_env):
         parser.error("--api-key-env")
+    if args.protect_bracket_regex is None:
+        args.protect_bracket_re = qa_check.DEFAULT_PROTECT_BRACKET_RE
+    elif args.protect_bracket_regex == "":
+        args.protect_bracket_re = None
+    else:
+        try:
+            args.protect_bracket_re = re.compile(args.protect_bracket_regex)
+        except re.error:
+            parser.error("--protect-bracket-regex")
+    args.allowed_paired_tags = qa_check.parse_tag_list(args.allow_extra_paired_tags)
     base, model, _ = PROVIDERS[args.provider]
     args.base_url = (args.base_url or base).rstrip("/")
     args.model = args.model or model
     return args
+
+
+def _qa_constraint_kwargs(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "ignore_bracket_labels": bool(getattr(args, "ignore_bracket_labels", False)),
+        "protect_bracket_re": getattr(args, "protect_bracket_re", qa_check.DEFAULT_PROTECT_BRACKET_RE),
+        "allow_extra_paired_tags": getattr(args, "allowed_paired_tags", frozenset()),
+        "context_byte_limit": getattr(args, "context_byte_limit", "off"),
+    }
 
 
 def build_request(args: argparse.Namespace, system: str, user: str, key: str) -> urllib.request.Request:
@@ -297,6 +320,7 @@ def execute_pack(args: argparse.Namespace, pack: Row, system: str, user: str, ke
         except (AttributeError, KeyError, IndexError, TypeError, ValueError):
             record["error"] = "invalid_provider_response"
             return []
+        qa_kwargs = _qa_constraint_kwargs(args)
         if audit:
             proposed = []
             try:
@@ -304,7 +328,7 @@ def execute_pack(args: argparse.Namespace, pack: Row, system: str, user: str, ke
             except ValueError as exc:
                 errors = [{"uid": "*", "code": "E_AUDIT_SCHEMA", "detail": str(exc)}]
             else:
-                errors = qa_check.validate_audit_pack(pack, result)
+                errors = qa_check.validate_audit_pack(pack, result, check_suggestions=True, **qa_kwargs)
             if not errors:
                 save_json(args.out_dir / f"{pack['pack_id']}_audit.json", {
                     "pack_id": pack["pack_id"],
@@ -318,7 +342,7 @@ def execute_pack(args: argparse.Namespace, pack: Row, system: str, user: str, ke
                 translations, proposed = {}, []
                 errors = [{"uid": "*", "code": "E_PARSE", "detail": str(exc)}]
             else:
-                errors = qa_check.check_pack(pack, translations, strict_newline=args.strict_newline)["errors"]
+                errors = qa_check.check_pack(pack, translations, strict_newline=args.strict_newline, **qa_kwargs)["errors"]
             if not errors or attempt == args.max_retries:
                 payload = {"translations": translations, "discovered_terms": proposed} if proposed else translations
                 save_json(args.out_dir / f"{pack['pack_id']}_out.json", payload)
@@ -431,15 +455,26 @@ def run(args: argparse.Namespace, transport: Transport, sleep_fn: Callable[[floa
             save_json(registry_path, registry)
         export_review(args.out_dir, locked, registry["conflicts"])
     if args.execute and audit_files:
-        summary = qa_check.aggregate_audit(audit_files, args.out_dir, manifest["packs"])
+        summary = qa_check.aggregate_audit(audit_files, args.out_dir, manifest["packs"], **_qa_constraint_kwargs(args))
         print(qa_check.audit_status(summary))
         if summary["errors"]:
             failed = True
     return int(failed)
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None, transport: Transport | None = None,
          sleep_fn: Callable[[float], None] = time.sleep) -> int:
+    _ensure_utf8_stdio()
     args = parse_args(argv)
     try:
         return run(args, http_transport if transport is None else transport, sleep_fn)

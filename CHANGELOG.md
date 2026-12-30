@@ -4,13 +4,10 @@
 
 ## [Unreleased]
 
-- **审校收尾主动回查与超大语料多波次纪律**：接入汇总裁决方主动回查同类漏错与已采纳误改（`AGENTS.md` / `skills/s3` / `knowledge/translation-audit-checklist.md`）；补齐超大语料（>5,000 条）波次间术语回灌、`待人裁`非静默拦截、收口全库精检与审校覆盖对账及 ≥200 条分级人裁规范（`knowledge/ai-mt-anti-drift.md`）。
-- **S1/S5 与 Unity Mono 实盘经验升级**：S1 新增第 0 步既有补丁与社区生态摸底（仅查结构禁搬译文）、外置表与场景硬编码双面盘点；明确字体「能显示门（S1/S2）」与「好看门（S5）」两段解耦，**严禁用 `audit_font_metrics.py --render-strip` 离线样本条替代实机多界面选型演示**；补齐 S5 隐式拼接短条与旧存档默认名变量排查；Unity 排雷卡新增内置 `NotoSansTC > NotoSansSC` 顺位热修、Unity 2021+ 运行时外部 `.ttf` 与 `F8` 热切对比、重描边白字材质回退副本校准与弧形字刷新、延迟 `.cctor()` Harmony 钩子、跨 Shell `.NET SHA256` 及 Windows 文档目录解析。
-- **MT 工具链与字体体检修复**：`qa_check.py` 新增 `--audit-dir --export-patch`（自动输出兼容 `render_script.py` 的候选补丁与独立 `*_pending.json` 待人裁分流清单，附异常标红）与硬术语最长 span 原文掩码；`build_web_packs.py` 支持三段冒号事件分组、术语显式 `"tier"` 覆写及单文件紧凑提示词降壳开销；`style_lint.py` 修复 `如来`/`月老`/`进行曲`/`当……的时候` 边界假阳性、Pass C 共享短核心与句首 `... I` 误报及 `pack_id` 缺省键异常；四脚本统一 Windows UTF-8 输出防乱码，`audit_font_metrics.py` 标尺图硬印内部排雷声明。
-- **试校与合稿**：照抄原文的现译不再被误报为改动；二审报告区分格式通过与采纳，批量零发现提示抽查。预演只列拟改，正式写入后回读一致才生成实改卡。
-- **离线示例**：首页与 CI 共用[同一条命令](examples/README.md)，从 5 条虚构交稿回放到 3 项建议、2 条实改和新版复检；修正手册试点包、交稿和导出目录不一致。
-- **写审拆料与翻译双闸纪律**：将 [中文翻译写法基线（写手侧）](knowledge/translation-craft-and-polish.md) 与新增的 [中文翻译独立审校与排雷清单（审校侧）](knowledge/translation-audit-checklist.md) 彻底拆开（不把长串排雷清单倒进翻译提示词，删去共享层虚构句改由真实种子译例定标），确立开跑闸/扩量闸双人工闸门、审校直接给可替换整句、大批（≥50 条）零发现异常抽查、二手英译主动引入原语核查及冻结版本目录严禁 `--in-place` 覆写纪律。
-- **CI 与一键自测修复**：为 `.github/workflows/ci.yml` 的 `actions/setup-python@v5` 显式指定 `cache-dependency-path: tools/release/build_env/requirements-build.txt` 修复 pip 缓存报错；`tests/Run-AllTests.ps1` 支持 `-File` 模式下逗号分隔的 `-Suite Hygiene,MT` 参数。
+- **跨引擎字体实机对照画廊与正向同字族选型门禁**：新增 `tools/utils/build_font_gallery.py` 与 `test_build_font_gallery.py`（接入第 13 套离线自测与 CI），硬门禁强制原版首位 `[0]`、同场景等分辨率、防缩略图、`baseline_style`/`match_reason` 同源依据、`audit_font_metrics` 硬伤阻断与软告警/RFN 顶置，并支持 `--export-mobile-md` / `--crop` 手机 1:1 特写轮播；同步 S1/S5 正向同字族锚定、6 项实机对照条件与 Unity 零抢前台后台取证边界。
+- **外部只读两层审阅（L1/L2）与 MT 工具链补强**：`qa_check.py` 新增方括号冒号变量保护（`--protect-bracket-regex`）、`W_INVISIBLE_CHAR`、`--allow-extra-paired-tags`、`--context-byte-limit`、二审全路径硬异常自检与 `--strict-audit-suggestions`、可选 `consistency` 档、`--split-by-file`、`--export-csv`/`--split-punctuation-csv` 与 `--pz-project-id` 直达链接；`run_mt_api.py` 透传约束并拦截二审硬异常；`inspect_pz_snapshot.py` 补转义换行泄漏/技术 ID 分流/术语自检；`extract_style_samples.py` 新增 `--fallback-stage`；`build_web_packs.py` 与 `web_workbench.html` 支持 `||<id>||` 分组及 `consistency`；`style_lint.py` 新增 `L_FUNC_STUTTER` 并去「登录/登陆」误报；`render_script.py` 强制盲读补丁 `bilingual_verified: true` 硬锁；同步 ParaTranz 网页词条直达 URL 契约、经验四层分流与硬软分界红线及独立复审防回音室红线。
+- **审校主动回查、超大语料多波次与写审拆料**：落地汇总裁决方主动回查同类漏错与已采纳误改、超大语料（>5,000 条）波次间术语回灌与覆盖对账、`qa_check.py --export-patch` 待人裁分流与最长 span 术语掩码、写审拆料（`translation-craft-and-polish.md` / `translation-audit-checklist.md`）、开跑/扩量双闸、冻结目录防覆写及统一 Windows UTF-8 输出。
+- **S1/S5 与 Unity 2021+ 实盘升级**：S1 新增第 0 步既有补丁结构摸底（禁搬译文）与字体两段解耦（`--render-strip` 仅供内部排雷）；S5 补隐式拼接短条与旧存档默认名排查；Unity 排雷卡补 `NotoSansTC > NotoSansSC` 热修、运行时外部 `.ttf` 与重描边回退材质校准、延迟 `.cctor()` 钩子、纯 .NET SHA256 与文档目录解析；首页与 CI 统一[离线审校示例](examples/README.md)并修复 pip 缓存与 `Run-AllTests.ps1` 逗号套件参数。
 
 ## [v1.8.0] - 2026-12-27
 

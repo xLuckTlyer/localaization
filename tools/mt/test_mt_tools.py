@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import csv
 import hashlib
 import io
 import json
@@ -947,6 +948,28 @@ class TestMtAutomation(unittest.TestCase):
         self.assertFalse((self.out / "pack_001_out.json").exists())
         self.assertFalse(list(self.out.glob("discovered_*")))
 
+    def test_audit_api_triggers_rework_on_noop_and_mark_mismatch(self):
+        self.build([dict(id=701, key="k701", original="Open [q:Door]", translation="打开 [q:Door]")], "--mode", "audit")
+        noop_reply = json.dumps({
+            "checked_count": 1,
+            "findings": [{"uid": "701", "severity": "must_fix", "category": "format", "issue": "空改", "suggestion": "打开 [q:Door]"}],
+        }, ensure_ascii=False)
+        mark_reply = json.dumps({
+            "checked_count": 1,
+            "findings": [{"uid": "701", "severity": "must_fix", "category": "format", "issue": "漏变量", "suggestion": "开启门扉"}],
+        }, ensure_ascii=False)
+        good_reply = json.dumps({
+            "checked_count": 1,
+            "findings": [{"uid": "701", "severity": "polish", "category": "tone", "issue": "改得更简练", "suggestion": "开启 [q:Door]"}],
+        }, ensure_ascii=False)
+        code, requests, _ = self.run_api(
+            "--execute", env={"MT_API_KEY": "offline-only"},
+            replies=[self.completion(noop_reply), self.completion(mark_reply), self.completion(good_reply)],
+        )
+        self.assertEqual((code, len(requests)), (0, 3))
+        self.assertIn("E_AUDIT_NOOP", requests[1].data.decode("utf-8"))
+        self.assertIn("E_AUDIT_MARK_MISMATCH", requests[2].data.decode("utf-8"))
+
     def test_legacy_manifest_without_mode_keeps_review_and_resets_audit(self):
         env = {"MT_API_KEY": "offline-only"}
         self.build([dict(original="Go.", translation="走。")], "--mode", "review")
@@ -1098,6 +1121,7 @@ class TestMtAutomation(unittest.TestCase):
             for marker in ("function extractJsonObject(", "discovered_terms", "validatePack(entry.pack, trans)",
                            "matched_voices", "本批命中角色声音卡", "JSON.stringify(entry.payload",
                            "function parseAuditResponse(", "function validateAuditPack(",
+                           "auditSeverities", "consistency",
                            "function decodeHtmlEntities(", "function countNewlines(", "W_NON_LATIN_RESIDUAL",
                            "W_ELLIPSIS_STYLE", "W_DASH_HALF", "W_ASCII_PUNCT_IN_ZH", "W_CJK_EXTRA_SPACE",
                            "optIgnoreCjkSpace", r"```([A-Za-z0-9_-]*)\s*([\s\S]*?)```"):
@@ -1210,10 +1234,48 @@ global.URL = {createObjectURL() { return 'blob:test'; }, revokeObjectURL() {}};
   ui.checkBtn.onclick();
   assert.match(ui.qaIssues.innerHTML, /校验通过/);
   assert.match(ui.qaIssues.innerHTML, /未修改译文/);
+  assert.doesNotMatch(ui.qaSummary.textContent, /consistency/);
   save({
     pack_id: 'pack_001', checked_count: 1,
     findings: [{uid: '1', severity: 'polish', category: 'tone', issue: '略生硬', suggestion: '你好'}]
   });
+  // 校验二审第 3 档 consistency：合法通过并在汇总栏展示条数；非法 severity 仍拦截
+  const auditFile3 = {name: 'pack_002.json', text: () => JSON.stringify({
+    pack_id: 'pack_002', mode: 'audit', items: [
+      {uid: '1', original: 'Hi', existing_translation: '嗨'},
+      {uid: '2', original: 'Sister Port', existing_translation: '姊妹港'},
+      {uid: '3', original: 'Turn left.', existing_translation: '向右转。'},
+    ]
+  })};
+  await ui.packInput.onchange({target:{files:[auditFile3]}});
+  ui.replyInput.value = JSON.stringify({
+    checked_count: 3,
+    findings: [
+      {uid: '3', severity: 'must_fix', category: 'mistranslation', issue: '方向反了', suggestion: '向左转。'},
+      {uid: '2', severity: 'consistency', category: 'term', issue: '统一称姐妹港', suggestion: '姐妹港'},
+      {uid: '1', severity: 'polish', category: 'tone', issue: '略生硬', suggestion: '你好'},
+    ]
+  });
+  ui.checkBtn.onclick();
+  assert.match(ui.qaIssues.innerHTML, /校验通过/);
+  assert.match(ui.qaSummary.textContent, /必改（must_fix）1 条/);
+  assert.match(ui.qaSummary.textContent, /术语与前后一致（consistency）1 条/);
+  assert.match(ui.qaSummary.textContent, /可选润色（polish）1 条/);
+  save({
+    pack_id: 'pack_002', checked_count: 3,
+    findings: [
+      {uid: '3', severity: 'must_fix', category: 'mistranslation', issue: '方向反了', suggestion: '向左转。'},
+      {uid: '2', severity: 'consistency', category: 'term', issue: '统一称姐妹港', suggestion: '姐妹港'},
+      {uid: '1', severity: 'polish', category: 'tone', issue: '略生硬', suggestion: '你好'},
+    ]
+  });
+  ui.replyInput.value = JSON.stringify({
+    checked_count: 3,
+    findings: [{uid: '1', severity: 'minor', category: 'tone', issue: '非法档位', suggestion: '你好'}]
+  });
+  ui.checkBtn.onclick();
+  assert.equal(ui.downloadBtn.disabled, true);
+  assert.match(ui.qaIssues.innerHTML, /E_AUDIT_FIELD/);
   // 输入防抖期间点击下载保护（entry.qa 清空时不抛错）
   ui.replyInput.oninput();
   assert.equal(ui.downloadBtn.disabled, true);
@@ -2918,6 +2980,908 @@ class TestMtV18Quality(unittest.TestCase):
         # real_hit_rows 精准命中
         self.assertIn(("21", "L_WORLDVIEW_ANACHRONISM"), by_uid_code)
         self.assertIn(("22", "L_TRANSLATIONESE"), by_uid_code)
+
+
+    def test_p0_bracket_var_protection_invisible_char_and_login_land_pair(self) -> None:
+        # 1. --ignore-bracket-labels 默认保护 [q:...] / [var:...] 短前缀冒号命名空间变量，同时仍豁免自然语言方括号提示
+        pack = {
+            "pack_id": "pack_p0",
+            "matched_terms": [],
+            "items": [
+                {"uid": "1", "key": "k1", "file": "ui.json", "original": "Hello [q:Addressed as] and [var:rank]. [Equip to an Auxiliary slot.]"},
+                {"uid": "2", "key": "k2", "file": "ui.json", "original": "[Note: Equip to an Auxiliary slot.]"},
+                {"uid": "3", "key": "k3", "file": "ui.json", "original": "Plain line"},
+                {"uid": "4", "key": "k4", "file": "ui.json", "original": "Custom [ns_tag] value"},
+            ],
+        }
+        # 保留引擎变量、翻译自然语言方括号提示 -> PASS；uid 3 混入零宽字符 -> W_INVISIBLE_CHAR
+        rep_ok = qc.check_pack(
+            pack,
+            {
+                "1": "你好，[q:Addressed as]与[var:rank]。[装备到辅助栏位。]",
+                "2": "[提示：装备到辅助栏位。]",
+                "3": "普通\u200c文本\u200b行\u200d\ufeff",
+                "4": "自定义 [标签] 值",
+            },
+            ignore_bracket_labels=True,
+        )
+        self.assertEqual(rep_ok["gate"], "PASS")
+        inv_warns = [w for w in rep_ok["warnings"] if w["code"] == "W_INVISIBLE_CHAR"]
+        self.assertEqual(len(inv_warns), 1)
+        self.assertEqual(inv_warns[0]["uid"], "3")
+        for cp in ("U+200B", "U+200C", "U+200D", "U+FEFF"):
+            self.assertIn(cp, inv_warns[0]["detail"])
+
+        # 误删或误译 [q:Addressed as] / [var:rank] 必须仍报 E_MARK_MISMATCH 硬 FAIL
+        rep_bad = qc.check_pack(
+            pack,
+            {
+                "1": "你好，称呼与[var:职级]。[装备到辅助栏位。]",
+                "2": "[提示：装备到辅助栏位。]",
+                "3": "普通文本行",
+                "4": "自定义 [ns_tag] 值",
+            },
+            ignore_bracket_labels=True,
+        )
+        self.assertEqual(rep_bad["gate"], "FAIL")
+        self.assertEqual({(e["uid"], e["code"]) for e in rep_bad["errors"]}, {("1", "E_MARK_MISMATCH")})
+
+        # 自定义 --protect-bracket-regex 覆盖默认规则（保护 [ns_tag] 并允许按自定义策略控制）
+        custom_re = re.compile(r"^\[ns_")
+        rep_custom = qc.check_pack(
+            pack,
+            {
+                "1": "你好，称呼与职级。[装备到辅助栏位。]",
+                "2": "[提示：装备到辅助栏位。]",
+                "3": "普通文本行",
+                "4": "自定义 [标签] 值",
+            },
+            ignore_bracket_labels=True,
+            protect_bracket_re=custom_re,
+        )
+        self.assertEqual(rep_custom["gate"], "FAIL")
+        self.assertEqual({(e["uid"], e["code"]) for e in rep_custom["errors"]}, {("4", "E_MARK_MISMATCH")})
+
+        # CLI 集成验证：--protect-bracket-regex 与 W_INVISIBLE_CHAR
+        pdir = self.root / "p0_packs"
+        tdir = self.root / "p0_trans"
+        self.save("p0_packs/index.json", {"packs": [{"pack_id": "pack_001"}]})
+        self.save("p0_packs/pack_001.json", {
+            "pack_id": "pack_001",
+            "matched_terms": [],
+            "items": [
+                {"uid": "1", "key": "k1", "file": "ui.json", "original": "[q:Title] [Equip item.]"},
+            ],
+        })
+        self.save("p0_trans/pack_001_out.json", {"1": "[称谓] [装备物品。]"})
+        rep_cli = self.root / "p0_rep.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", pdir, "--trans-dir", tdir,
+            "--ignore-bracket-labels", "--report", rep_cli, expected=2,
+        )
+        self.assertEqual(self.load(rep_cli)["overall_gate"], "FAIL")
+        self.run_cli(
+            "qa_check.py", "--packs-dir", pdir, "--trans-dir", tdir,
+            "--ignore-bracket-labels", "--protect-bracket-regex", r"^\[custom:",
+            "--report", rep_cli, expected=0,
+        )
+        self.assertEqual(self.load(rep_cli)["overall_gate"], "PASS")
+
+        # 2. style_lint.py 移除 ("登录", "登陆") 无条件异体词冲突（账号登录与登岛剧情并存 0 误报）
+        self.assertNotIn(("登录", "登陆"), sl.DEFAULT_VARIANT_PAIRS)
+        entries = [
+            {"uid": "1", "key": "ui_login", "file": "ui.json", "original": "Log in to your account.", "translation": "登录你的账号。", "context": "", "speaker": ""},
+            {"uid": "2", "key": "ev_land", "file": "events.json", "original": "Go ashore at the cove.", "translation": "在小湾登陆。", "context": "", "speaker": ""},
+        ]
+        lint_rep = sl.lint_corpus(entries)
+        self.assertFalse(any(f["code"] == "L_VARIANT_DRIFT" for f in lint_rep["findings"]))
+
+    def test_p1_inspect_escaped_nl_pipe_group_tech_id_and_term_health(self) -> None:
+        rows = [
+            # 字面转义 \\n 原文：1 条丢失转义、1 条泄漏真实回车、1 条完好
+            {"id": 1, "file": "story.json", "key": "events.json:||EV100||desc", "stage": 1, "original": "Line A\\nLine B", "translation": "甲行乙行"},
+            {"id": 2, "file": "story.json", "key": "events.json:||EV100||branch", "stage": 1, "original": "Line C\\nLine D", "translation": "丙行\n丁行"},
+            {"id": 3, "file": "story.json", "key": "events.json:||EV100||ok", "stage": 1, "original": "Line E\\nLine F", "translation": "戊行\\n己行"},
+            # 混用 \\n 与真实 \n
+            {"id": 4, "file": "story.json", "key": "events.json:||EV100||mix", "stage": 1, "original": "Alpha\\nBeta", "translation": "甲\\n乙\n丙"},
+            # 内部技术 ID vs 正文照搬英文
+            {"id": 5, "file": "tiles.json", "key": "tiles||Name", "stage": 1, "original": "TILE_HARBOR_01", "translation": "TILE_HARBOR_01"},
+            {"id": 6, "file": "tiles.json", "key": "tiles||Name2", "stage": 1, "original": "TileHarborEast", "translation": "TileHarborEast"},
+            {"id": 7, "file": "tiles.json", "key": "tiles||Name3", "stage": 1, "original": "ui/icons/anchor.png", "translation": "ui/icons/anchor.png"},
+            {"id": 8, "file": "ui.json", "key": "ui_start", "stage": 1, "original": "Harbor", "translation": "Harbor"},
+            # 真实英文术语命中
+            {"id": 9, "file": "story.json", "key": "k9", "stage": 1, "original": "Reach Dawn Spire before dusk.", "translation": "黄昏前抵达黎明尖塔。"},
+        ]
+        terms = [
+            {"id": 1, "term": "Dawn Spire", "translation": "黎明尖塔"},
+            {"id": 2, "term": "Port，North", "translation": "北港"},
+            {"id": 3, "term": "Ghost Term", "translation": "幽灵术语"},
+        ]
+        s_path = self.save("p1_inspect_s.json", {"results": rows})
+        t_path = self.save("p1_inspect_t.json", {"results": terms})
+        out_json = self.root / "p1_inspect.json"
+        res = self.run_cli(
+            "inspect_pz_snapshot.py",
+            "--strings", s_path, "--terms", t_path,
+            "--target-stages", "1", "--min-group-items", "3",
+            "--json-out", out_json, expected=0,
+        )
+        data = self.load(out_json)
+        st1 = data["global_stages"]["1"]
+        self.assertEqual(st1["orig_has_escaped_nl"], 4)
+        self.assertEqual(st1["lost_all_escaped_nl"], 2)
+        self.assertEqual(st1["real_nl_leak"], 2)
+        self.assertEqual(st1["mixed_nl"], 1)
+        self.assertEqual(st1["same_as_orig"], 4)
+        self.assertEqual(st1["same_as_orig_tech_id"], 3)
+        self.assertEqual(st1["same_as_orig_text"], 1)
+        self.assertEqual([g["group_id"] for g in data["candidate_groups"]], ["EV100"])
+
+        th = data["term_health"]
+        self.assertEqual(th["total_terms"], 3)
+        self.assertEqual(th["fullwidth_punct_count"], 1)
+        self.assertEqual(th["fullwidth_punct_terms"][0]["term"], "Port，North")
+        self.assertEqual(th["zero_hit_count"], 2)
+        self.assertEqual({x["term"] for x in th["zero_hit_terms"]}, {"Port，North", "Ghost Term"})
+        self.assertIn("转义\\n全丢=2/4", res.stdout)
+        self.assertIn("疑似ID=3", res.stdout)
+        self.assertIn("术语表自检", res.stdout)
+
+    def test_p1_qa_audit_consistency_cards_folding_csv_paired_tags_and_byte_limit(self) -> None:
+        long_orig = "A very long passage describing harbor customs and lantern signals across the dark archipelago. " * 2
+        long_old = "这是一段非常长的旧译文，用来测试审校报告对长条目自动折叠为 details 块的能力，避免单页报告无限拉长影响人工浏览体验。" * 2
+        long_new = "这是一段更精炼的长译文建议，用来验证折叠块里仍保留完整可复制的原文、现译、建议与短理由。" * 2
+        rows = [
+            {"id": 1, "file": "ui.json", "key": "u1", "original": "Turn left.", "translation": "向右转。", "context": "最大 15 UTF-8 字节", "stage": 1},
+            {"id": 2, "file": "ui.json", "key": "u2", "original": "Sister Port", "translation": "姊妹港", "context": "UTF-16LE byte limit: 8", "stage": 1},
+            {"id": 3, "file": "events.json", "key": "e1", "original": long_orig, "translation": long_old, "context": "", "stage": 1},
+            {"id": 4, "file": "events.json", "key": "e2", "original": "Signal flare", "translation": "<b>信号弹</b>", "context": "", "stage": 1},
+        ]
+        src = self.save("p1_qa_src.json", rows)
+        packs_dir = self.root / "p1_qa_packs"
+        self.run_cli("build_web_packs.py", "--strings", src, "--mode", "audit", "--max-items", "10", "--out-dir", packs_dir, expected=0)
+        audit_dir = self.root / "p1_qa_audit"
+        audit_dir.mkdir()
+        by_file_findings = {
+            "1": {"uid": "1", "severity": "must_fix", "category": "mistranslation", "issue": "方向译反", "suggestion": "向左转。这是一个明显超过十五字节的建议"},
+            "2": {"uid": "2", "severity": "consistency", "category": "term", "issue": "统一称「姐妹港」", "suggestion": "姐妹港"},
+            "3": {"uid": "3", "severity": "polish", "category": "tone", "issue": "长句去冗余", "suggestion": long_new},
+        }
+        for pmeta in self.load(packs_dir / "index.json")["packs"]:
+            pid = pmeta["pack_id"]
+            pack = self.load(packs_dir / f"{pid}.json")
+            findings = [by_file_findings[str(it["uid"])] for it in pack["items"] if str(it["uid"]) in by_file_findings]
+            (audit_dir / f"{pid}_audit.json").write_text(
+                json.dumps({"pack_id": pid, "checked_count": len(pack["items"]), "findings": findings}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+        csv_out = self.root / "p1_audit.csv"
+        patch_out = self.root / "p1_audit_patch.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--audit-dir", audit_dir,
+            "--split-by-file", "--export-csv", csv_out, "--export-patch", patch_out,
+            "--context-byte-limit", "auto", "--allow-extra-paired-tags", "b",
+            expected=0,
+        )
+        summary = self.load(audit_dir / "audit_summary.json")
+        self.assertEqual((summary["must_fix"], summary["consistency"], summary["polish"]), (1, 1, 1))
+        self.assertEqual(len(summary["split_files"]), 2)
+        report_md = (audit_dir / "audit_report.md").read_text(encoding="utf-8")
+        self.assertIn("术语与前后一致 1 项", report_md)
+        self.assertIn("## 分文件审阅卡片", report_md)
+        self.assertIn("cards/ui.json.md", report_md)
+        self.assertIn("cards/events.json.md", report_md)
+
+        ui_card = (audit_dir / "cards" / "ui.json.md").read_text(encoding="utf-8")
+        self.assertIn("| 定位 | 原文 | 现译 | 建议改法 | 理由 |", ui_card)
+        self.assertIn("术语与前后一致（consistency）", ui_card)
+        ev_card = (audit_dir / "cards" / "events.json.md").read_text(encoding="utf-8")
+        self.assertIn("<details><summary>", ev_card)
+
+        # CSV 必须带 UTF-8 BOM 防 Windows Excel 乱码，且含原文与中文表头
+        raw_csv = csv_out.read_bytes()
+        self.assertTrue(raw_csv.startswith(b"\xef\xbb\xbf"))
+        csv_text = raw_csv.decode("utf-8-sig")
+        self.assertIn("级别,文件,UID,Key,包号,分类,原文,现译,建议改法,理由", csv_text)
+        self.assertIn("consistency,ui.json,2,u2", csv_text)
+
+        # 导出补丁应标记 uid 1 超 UTF-8 字节上限
+        p1 = next(p for p in self.load(patch_out)["patches"] if p["uid"] == "1")
+        self.assertIn("byte_limit_exceeded", p1["anomalies"])
+
+        # check_pack 校验 --allow-extra-paired-tags 与 --context-byte-limit (auto/utf8/utf16le)
+        qa_pack = {
+            "pack_id": "pack_001",
+            "matched_terms": [],
+            "items": [
+                {"uid": "a", "key": "k", "file": "f", "original": "Plain", "context": "字节上限: 10"},
+                {"uid": "b", "key": "k", "file": "f", "original": "Plain", "context": "UTF-16LE上限: 8"},
+                {"uid": "c", "key": "k", "file": "f", "original": "Plain", "context": ""},
+                {"uid": "d", "key": "k", "file": "f", "original": "Plain", "context": ""},
+            ],
+        }
+        rep_opts = qc.check_pack(
+            qa_pack,
+            {
+                "a": "超长中文四个字",    # 7*3=21 > 10 UTF-8 bytes
+                "b": "五个中文字符",      # 6*2=12 > 8 UTF-16LE bytes
+                "c": "<b>成对粗体</b>",   # allowed paired <b> -> PASS
+                "d": "<b>未闭合",         # unbalanced extra <b> -> FAIL
+            },
+            allow_extra_paired_tags=frozenset({"b"}),
+            context_byte_limit="auto",
+        )
+        self.assertEqual(rep_opts["gate"], "FAIL")
+        self.assertEqual(
+            {(e["uid"], e["code"]) for e in rep_opts["errors"]},
+            {("a", "E_BYTE_LIMIT_EXCEEDED"), ("b", "E_BYTE_LIMIT_EXCEEDED"), ("d", "E_MARK_MISMATCH")},
+        )
+        # 交叉验证：b 为 4 个汉字（UTF-8=12字节，UTF-16LE=8字节）在 utf16le 下刚好 PASS，在 utf8 下 FAIL
+        only_b = {"pack_id": "p", "matched_terms": [], "items": [{"uid": "b", "key": "k", "file": "f", "original": "Ok", "context": "上限 8 字节"}]}
+        self.assertEqual(qc.check_pack(only_b, {"b": "四个汉字"}, context_byte_limit="utf16le")["gate"], "PASS")
+        self.assertEqual(qc.check_pack(only_b, {"b": "四个汉字"}, context_byte_limit="utf8")["gate"], "FAIL")
+        # 倒序 </b><b> 不得被 allow_extra_paired_tags 放行
+        only_rev = {"pack_id": "p", "matched_terms": [], "items": [{"uid": "r", "key": "k", "file": "f", "original": "Ok"}]}
+        self.assertEqual(
+            qc.check_pack(only_rev, {"r": "</b>倒序<b>"}, allow_extra_paired_tags=frozenset({"b"}))["gate"],
+            "FAIL",
+        )
+
+    def test_p1_extract_style_samples_fallback_stage(self) -> None:
+        rows = [
+            {"id": 1, "file": "events.json", "key": "e1", "stage": 1, "original": "The harbor bell tolls at dusk.", "translation": "黄昏时分，港湾的钟声响起。"},
+            {"id": 2, "file": "ui.json", "key": "u1", "stage": 2, "original": "Set sail", "translation": "启航"},
+        ]
+        src = self.save("low_stage.json", {"results": rows})
+        out_md = self.root / "samples_fb.md"
+
+        # 无 --fallback-stage 时应报错并给出清晰提示
+        r_fail = subprocess.run(
+            [sys.executable, str(TOOL_DIR / "extract_style_samples.py"), "--strings", str(src), "--out", str(out_md)],
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertNotEqual(r_fail.returncode, 0)
+        self.assertIn("--fallback-stage 1", r_fail.stderr)
+
+        # 显式 --fallback-stage 1 时成功生成并明确标注「现状采样（非已核准终稿）」
+        r_ok = subprocess.run(
+            [
+                sys.executable, str(TOOL_DIR / "extract_style_samples.py"),
+                "--strings", str(src), "--min-stage", "5", "--fallback-stage", "1",
+                "--out", str(out_md),
+            ],
+            capture_output=True, text=True, encoding="utf-8", check=False,
+        )
+        self.assertEqual(r_ok.returncode, 0, msg=r_ok.stderr)
+        md = out_md.read_text(encoding="utf-8")
+        self.assertIn("现状采样（非已核准终稿）", md)
+        self.assertIn("仅用于反推既有定译与漂移", md)
+        meta = self.load(out_md.with_suffix(".meta.json"))
+        self.assertTrue(meta["is_fallback_sample"])
+        self.assertEqual(meta["requested_min_stage"], 5)
+        self.assertEqual(meta["min_stage"], 1)
+        self.assertEqual(meta["sample_count"], 2)
+
+    def test_audit_hard_anomalies_pz_links_split_punct_and_api_rework(self) -> None:
+        long_orig = "Harbor beacon guidance across the quiet strait after dusk for visiting ships. " * 2
+        long_old = "黄昏过后，灯塔为驶入海峡的来访船只指引方向，提醒水手注意礁石与暗流位置。" * 2
+        rows = [
+            {"id": 901, "file": "ui.json", "key": "ui:btn:save", "original": "Save [q:Slot]", "translation": "保存 [q:Slot]", "context": "最大 12 UTF-8 字节", "stage": 1},
+            {"id": 902, "file": "ui.json", "key": "ui:btn:load", "original": "Load\nGame", "translation": "读取\n游戏", "context": "", "stage": 1},
+            {"id": 903, "file": "ui.json", "key": "ui:punct:note", "original": "Ready?", "translation": "准备好了?", "context": "", "stage": 1},
+            {"id": 904, "file": "story.json", "key": "st:long:01", "original": long_orig, "translation": long_old, "context": "", "stage": 1},
+        ]
+        src = self.save("hard_audit_src.json", rows)
+        packs_dir = self.root / "hard_audit_packs"
+        self.run_cli("build_web_packs.py", "--strings", src, "--mode", "audit", "--max-items", "10", "--out-dir", packs_dir, expected=0)
+        audit_dir = self.root / "hard_audit_out"
+        audit_dir.mkdir()
+        by_uid_findings = {
+            # 空改 + 超字节上限（无 --export-patch 仍须全路径告警）
+            "901": {"uid": "901", "severity": "must_fix", "category": "term", "issue": "误交空改", "suggestion": "保存 [q:Slot]"},
+            # 破坏换行 + 引入零宽字符
+            "902": {"uid": "902", "severity": "must_fix", "category": "format", "issue": "破坏换行且带零宽", "suggestion": "读取游戏\u200b"},
+            # 纯标点（应分流至 *_punctuation.csv）
+            "903": {"uid": "903", "severity": "polish", "category": "punctuation", "issue": "改全角问号", "suggestion": "准备好了？"},
+            # 长条目 + 误插标签（测 <details> 链接 + 硬门禁）
+            "904": {"uid": "904", "severity": "polish", "category": "tone", "issue": "误插标签", "suggestion": long_old + "<b>多</b>"},
+        }
+        for pmeta in self.load(packs_dir / "index.json")["packs"]:
+            pid = pmeta["pack_id"]
+            pack_obj = self.load(packs_dir / f"{pid}.json")
+            findings = [by_uid_findings[str(it["uid"])] for it in pack_obj["items"] if str(it["uid"]) in by_uid_findings]
+            (audit_dir / f"{pid}_audit.json").write_text(
+                json.dumps({"pack_id": pid, "checked_count": len(pack_obj["items"]), "findings": findings}, ensure_ascii=False),
+                encoding="utf-8",
+            )
+
+        csv_main = self.root / "hard_csv" / "review.csv"
+        # 默认不加 --strict-audit-suggestions 返回 0，但顶部/行内/CSV 全路径透传硬门禁告警
+        res_soft = self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--audit-dir", audit_dir,
+            "--split-by-file", "--export-csv", csv_main, "--split-punctuation-csv",
+            "--pz-project-id", "55555", "--context-byte-limit", "auto",
+            expected=0,
+        )
+        self.assertIn("硬门禁告警", res_soft.stdout)
+        summary = self.load(audit_dir / "audit_summary.json")
+        self.assertEqual(summary["suggestion_hard_anomaly_count"], 3)
+        self.assertEqual(
+            summary["suggestion_hard_anomaly_by_code"],
+            {
+                "byte_limit_exceeded": 1,
+                "invisible_char": 1,
+                "mark_mismatch": 1,
+                "newline_diff": 1,
+                "noop_suggestion": 1,
+            },
+        )
+        self.assertEqual(summary["main_csv_count"], 3)
+        self.assertEqual(summary["punctuation_csv_count"], 1)
+
+        report_md = (audit_dir / "audit_report.md").read_text(encoding="utf-8")
+        self.assertIn("硬门禁告警", report_md)
+        self.assertIn("| 硬异常 |", report_md)
+        ui_card = (audit_dir / "cards" / "ui.json.md").read_text(encoding="utf-8")
+        self.assertIn("硬门禁告警", ui_card)
+        self.assertIn("`ui:btn:save` · `ui.json` · `901` · [PZ直达](https://paratranz.cn/projects/55555/strings?id=901)", ui_card)
+        self.assertIn("**[硬门禁：noop_suggestion, byte_limit_exceeded]**", ui_card)
+        self.assertIn("**[硬门禁：invisible_char, newline_diff]**", ui_card)
+
+        story_card = (audit_dir / "cards" / "story.json.md").read_text(encoding="utf-8")
+        self.assertIn("<details><summary>", story_card)
+        self.assertIn("- **直达**：[PZ直达](https://paratranz.cn/projects/55555/strings?id=904)", story_card)
+        self.assertIn("- **硬门禁提醒**：`mark_mismatch`", story_card)
+
+        # 验证主 CSV 与纯标点分表（均含 UTF-8 BOM、硬门禁提醒、PZ直达链接）
+        raw_main = csv_main.read_bytes()
+        punct_csv = csv_main.with_name("review_punctuation.csv")
+        raw_punct = punct_csv.read_bytes()
+        self.assertTrue(raw_main.startswith(b"\xef\xbb\xbf"))
+        self.assertTrue(raw_punct.startswith(b"\xef\xbb\xbf"))
+        main_txt = raw_main.decode("utf-8-sig")
+        punct_txt = raw_punct.decode("utf-8-sig")
+        self.assertIn("硬门禁提醒,PZ直达链接", main_txt.splitlines()[0])
+        self.assertIn("https://paratranz.cn/projects/55555/strings?id=901", main_txt)
+        self.assertNotIn("ui:punct:note", main_txt)
+        self.assertIn("ui:punct:note", punct_txt)
+        self.assertIn("https://paratranz.cn/projects/55555/strings?id=903", punct_txt)
+
+        # 加 --strict-audit-suggestions 必须返回退出码 2 硬拦截
+        self.run_cli(
+            "qa_check.py", "--packs-dir", packs_dir, "--audit-dir", audit_dir,
+            "--strict-audit-suggestions", "--context-byte-limit", "auto",
+            expected=2,
+        )
+
+        # 参数校验：--split-punctuation-csv 缺少 --export-csv、--pz-project-id <= 0
+        self.run_cli("qa_check.py", "--packs-dir", packs_dir, "--audit-dir", audit_dir, "--split-punctuation-csv", expected=2)
+        self.run_cli("qa_check.py", "--packs-dir", packs_dir, "--audit-dir", audit_dir, "--pz-project-id", "0", expected=2)
+
+        # 独立校验 validate_audit_pack(check_suggestions=True)
+        pack = next(
+            self.load(packs_dir / f"{pm['pack_id']}.json")
+            for pm in self.load(packs_dir / "index.json")["packs"]
+            if any(str(it["uid"]) == "901" for it in self.load(packs_dir / f"{pm['pack_id']}.json")["items"])
+        )
+        bad_api_obj = {
+            "checked_count": len(pack["items"]),
+            "findings": [
+                {"uid": "901", "severity": "must_fix", "category": "term", "issue": "空改", "suggestion": "保存 [q:Slot]"},
+                {"uid": "901", "severity": "must_fix", "category": "format", "issue": "漏变量", "suggestion": "保存"},
+            ],
+        }
+        # 默认向后兼容：不开启 check_suggestions 时只校 5 字段结构
+        self.assertEqual(qc.validate_audit_pack(pack, bad_api_obj), [])
+        codes = {e["code"] for e in qc.validate_audit_pack(pack, bad_api_obj, check_suggestions=True)}
+        self.assertEqual(codes, {"E_AUDIT_NOOP", "E_AUDIT_MARK_MISMATCH"})
+
+    def test_style_lint_func_stutter_and_allowlist(self) -> None:
+        bad_rows = [
+            ("s1", "这艘船的的舵坏了。"),
+            ("s2", "他躲在在仓库后面。"),
+            ("s3", "水手看着着远方。"),
+            ("s4", "他们早就出发了了。"),
+            ("s5", "大家全都都同意了。"),
+            ("s6", "他把把钥匙塞进口袋。"),
+            ("s7", "货箱被被海浪卷走。"),
+            ("s8", "船长将将命令传达下去。"),
+            ("s9", "那是是真的吗？"),
+            ("s10", "在此此停下等待。"),
+            ("s11", "这这里没有灯光。"),
+            ("s12", "去那那里找补给。"),
+            # 同一句前有合法「现在在」，后有真叠字「的的」 -> 仍须命中「的的」
+            ("s13", "现在在这里，你的的灯灭了。"),
+        ]
+        good_rows = [
+            ("g1", "你现在在港湾吗？"),
+            ("g2", "这个问题存在在底层逻辑里。"),
+            ("g3", "为了了解真相，他独自出发。"),
+            ("g4", "我简直受不了了！"),
+            ("g5", "实现这个目的的方法很多。"),
+            ("g6", "这是实实在在的进步。"),
+            ("g7", "但是是谁打开了闸门？"),
+            ("g8", "结果总是是出人意料的。"),
+            ("g9", "连首都都被封锁了。"),
+            ("g10", "火把把夜空照亮。"),
+            ("g11", "因此此处非常危险。"),
+            ("g12", "他一直执着着寻找旧信。"),
+            ("g13", "他除了了解情况外没动任何东西。"),
+            ("g14", "大将将印信交给副官。"),
+            ("g15", "棉被被雨水打湿了。"),
+            # 被标签隔开不误报
+            ("g16", "我的<b>的</b>测试"),
+        ]
+        entries = [
+            {"uid": uid, "key": uid, "file": "demo.json", "original": "Test line.", "translation": zh, "context": "", "speaker": ""}
+            for uid, zh in (*bad_rows, *good_rows)
+        ]
+        rep = sl.lint_corpus(entries)
+        stutter_hits = [f for f in rep["findings"] if f["code"] == "L_FUNC_STUTTER"]
+        self.assertEqual({f["uid"] for f in stutter_hits}, {uid for uid, _ in bad_rows})
+        self.assertTrue(all(f["severity"] == "medium" for f in stutter_hits))
+        self.assertEqual(sl.evaluate_gate(rep, "none"), "PASS")
+        self.assertEqual(sl.evaluate_gate(rep, "medium"), "FAIL")
+
+    def test_e38c869_p1_p2_review_fixes(self) -> None:
+        # ---- P1-1: qa_check.py Markdown 表格管道符转义（含 ||<id>|| Key 与含 | 文件名，不破坏 <details>）----
+        long_orig = "A long description spanning over one hundred and twenty characters so that it folds into a details block cleanly without table pipes. " * 2
+        long_old = "一段超过一百字的长译文用于验证折叠块渲染不会错误引入反斜杠转义管道符，保持非表格场景干净可读。" * 2
+        p1_rows = [
+            {"id": 1001, "file": "part|one.json", "key": "events.json:||100234||Name", "original": "Harbor|Gate", "translation": "港门", "stage": 1},
+            {"id": 1002, "file": "part|one.json", "key": "events.json:||100234||LongDesc", "original": long_orig, "translation": long_old, "stage": 1},
+        ]
+        p1_src = self.save("p1_pipe_src.json", p1_rows)
+        p1_packs = self.root / "p1_pipe_packs"
+        self.run_cli("build_web_packs.py", "--strings", p1_src, "--mode", "audit", "--max-items", "10", "--out-dir", p1_packs, expected=0)
+        p1_audit = self.root / "p1_pipe_audit"
+        p1_audit.mkdir()
+        (p1_audit / "pack_001_audit.json").write_text(
+            json.dumps({
+                "pack_id": "pack_001",
+                "checked_count": 2,
+                "findings": [
+                    {"uid": "1001", "severity": "must_fix", "category": "term", "issue": "统一为港湾之门", "suggestion": "港湾之门"},
+                    {"uid": "1002", "severity": "polish", "category": "tone", "issue": "精简长句", "suggestion": long_old + "补充。"},
+                ],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        # 先验证非拆分报告的短条目表格行严格有 6 个未转义 |，且 <details> 保留原始 ||<id>||
+        self.run_cli("qa_check.py", "--packs-dir", p1_packs, "--audit-dir", p1_audit, expected=0)
+        report_flat = (p1_audit / "audit_report.md").read_text(encoding="utf-8")
+        short_row = next(line for line in report_flat.splitlines() if "100234" in line and line.startswith("|"))
+        unescaped_pipes = re.findall(r"(?<!\\)\|", short_row)
+        self.assertEqual(len(unescaped_pipes), 6, msg=f"broken table row: {short_row}")
+        self.assertIn(r"events.json:\|\|100234\|\|Name", short_row)
+        self.assertIn(r"part\|one.json", short_row)
+        details_line = next(line for line in report_flat.splitlines() if line.startswith("<details><summary>"))
+        self.assertIn("events.json:||100234||LongDesc", details_line)
+        self.assertNotIn(r"\|\|", details_line)
+
+        # 再验证 --split-by-file 索引表含 | 文件名不破表（7 列表格严格 8 个未转义 |），并验证 P2-3 陈旧 cards/*.md 清理
+        cards_dir = p1_audit / "cards"
+        cards_dir.mkdir(exist_ok=True)
+        stale_card = cards_dir / "stale_old.md"
+        keep_non_md = cards_dir / "keep_notes.txt"
+        stale_card.write_text("# stale\n", encoding="utf-8")
+        keep_non_md.write_text("keep me\n", encoding="utf-8")
+        self.run_cli("qa_check.py", "--packs-dir", p1_packs, "--audit-dir", p1_audit, "--split-by-file", expected=0)
+        self.assertFalse(stale_card.exists())
+        self.assertTrue(keep_non_md.is_file())
+        self.assertTrue((cards_dir / "part_one.json.md").is_file())
+        idx_report = (p1_audit / "audit_report.md").read_text(encoding="utf-8")
+        idx_row = next(line for line in idx_report.splitlines() if "part_one.json.md" in line)
+        self.assertEqual(len(re.findall(r"(?<!\\)\|", idx_row)), 8, msg=f"broken index row: {idx_row}")
+        self.assertIn(r"`part\|one.json`", idx_row)
+        # 零发现重跑时，旧的 part_one.json.md 也会被清理，但非 .md 文件保持不动
+        (p1_audit / "pack_001_audit.json").write_text(
+            json.dumps({"pack_id": "pack_001", "checked_count": 2, "findings": []}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        self.run_cli("qa_check.py", "--packs-dir", p1_packs, "--audit-dir", p1_audit, "--split-by-file", expected=0)
+        self.assertFalse((cards_dir / "part_one.json.md").exists())
+        self.assertTrue(keep_non_md.is_file())
+
+        # ---- P1-2: parse_context_byte_limit() 中文/英文上限全识别 + 纯长度描述必须拒绝 ----
+        positive_byte_cases = [
+            ("最大字节数: 146", (146, "utf8")),
+            ("限制字节数：146", (146, "utf8")),
+            ("字节数上限: 146", (146, "utf8")),
+            ("UTF-8 最大字节数: 146", (146, "utf8")),
+            ("max_bytes=146", (146, "utf8")),
+            ("max_bytes: 146", (146, "utf8")),
+            ("最大 146 UTF-8 字节", (146, "utf8")),
+            ("UTF-16LE byte limit: 8", (8, "utf16le")),
+            ("字节上限: 10", (10, "utf8")),
+            ("UTF-16LE上限: 8", (8, "utf16le")),
+            ("上限 8 字节", (8, "utf8")),
+            ("UTF-16LE 最大字节数：16", (16, "utf16le")),
+            ("字节数 <= 146", (146, "utf8")),
+            ("max_bytes <= 146", (146, "utf8")),
+            ("字节上限 <= 10", (10, "utf8")),
+            ("UTF-16LE limit <= 8", (8, "utf16le")),
+            ("UTF-8 max_bytes<=146", (146, "utf8")),
+            ("上限 <= 8 字节", (8, "utf8")),
+        ]
+        for ctx, expected_spec in positive_byte_cases:
+            with self.subTest(byte_limit_pos=ctx):
+                self.assertEqual(qc.parse_context_byte_limit(ctx, "auto"), expected_spec)
+
+        negative_byte_cases = [
+            "字节长度: 120",
+            "原文长度: 120 bytes",
+            "当前字节数: 120",
+            "UTF-8 字节长度: 120",
+            "bytes: 120",
+            "byte_length: 120",
+        ]
+        for ctx in negative_byte_cases:
+            with self.subTest(byte_limit_neg=ctx):
+                self.assertIsNone(qc.parse_context_byte_limit(ctx, "auto"))
+
+        # ---- P1-3: relax_extra_paired_tags() 跨标签交叉嵌套必须拦截，正常嵌套正常 PASS ----
+        nest_pack = {
+            "pack_id": "pack_nest",
+            "matched_terms": [],
+            "items": [
+                {"uid": "cross_i", "key": "k1", "file": "f", "original": "<i>alpha</i> beta"},
+                {"uid": "cross_color", "key": "k2", "file": "f", "original": "<color=#ff0000>alpha</color> beta"},
+                {"uid": "cross_xml", "key": "k3", "file": "f", "original": "&lt;i&gt;alpha&lt;/i&gt; beta"},
+                {"uid": "ok_outer", "key": "k4", "file": "f", "original": "<i>alpha</i> beta"},
+                {"uid": "ok_inner", "key": "k5", "file": "f", "original": "<i>alpha</i> beta"},
+                {"uid": "ok_plain", "key": "k6", "file": "f", "original": "alpha"},
+                {"uid": "ok_br", "key": "k7", "file": "f", "original": "Line 1<br>Line 2"},
+                {"uid": "ok_xml", "key": "k8", "file": "f", "original": "&lt;i&gt;alpha&lt;/i&gt; beta"},
+            ],
+        }
+        rep_nest = qc.check_pack(
+            nest_pack,
+            {
+                "cross_i": "<b><i>甲</b>乙</i>",
+                "cross_color": "<b><color=#ff0000>甲</b>乙</color>",
+                "cross_xml": "&lt;b&gt;&lt;i&gt;甲&lt;/b&gt;乙&lt;/i&gt;",
+                "ok_outer": "<b><i>甲</i></b>乙",
+                "ok_inner": "<i><b>甲</b></i>乙",
+                "ok_plain": "<b>甲</b>",
+                "ok_br": "<b>第一行<br>第二行</b>",
+                "ok_xml": "&lt;b&gt;&lt;i&gt;甲&lt;/i&gt;&lt;/b&gt;乙",
+            },
+            allow_extra_paired_tags=frozenset({"b"}),
+        )
+        self.assertEqual(rep_nest["gate"], "FAIL")
+        self.assertEqual(
+            {(e["uid"], e["code"]) for e in rep_nest["errors"]},
+            {
+                ("cross_i", "E_MARK_MISMATCH"),
+                ("cross_color", "E_MARK_MISMATCH"),
+                ("cross_xml", "E_MARK_MISMATCH"),
+            },
+        )
+
+        # ---- P1-4 & P2-1: inspect_pz_snapshot.py 单行原文真实回车泄漏 + CJK 源术语不误报全角标点 ----
+        insp_rows = [
+            {"id": 1, "file": "a.json", "key": "k1", "stage": 1, "original": "Single line prompt.", "translation": "第一行\n第二行"},
+            {"id": 2, "file": "a.json", "key": "k2", "stage": 1, "original": "Line A\\nLine B", "translation": "甲\n乙"},
+            {"id": 3, "file": "a.json", "key": "k3", "stage": 1, "original": "Line 1\nLine 2", "translation": "一\n二"},
+            {"id": 4, "file": "a.json", "key": "k4", "stage": 1, "original": "魔法。と（仮）とHP（仮）", "translation": "魔法和暂定"},
+        ]
+        insp_terms = [
+            {"id": 1, "term": "（仮）", "translation": "暂定"},
+            {"id": 2, "term": "魔法。", "translation": "魔法"},
+            {"id": 3, "term": "HP（仮）", "translation": "生命值（暂定）"},
+            {"id": 4, "term": "アタック（小）", "translation": "轻击"},
+            {"id": 5, "term": "Port，North", "translation": "北港"},
+        ]
+        insp_s = self.save("p1_insp_s.json", {"results": insp_rows})
+        insp_t = self.save("p1_insp_t.json", {"results": insp_terms})
+        insp_out = self.root / "p1_insp_out.json"
+        res_insp = self.run_cli(
+            "inspect_pz_snapshot.py", "--strings", insp_s, "--terms", insp_t,
+            "--target-stages", "1", "--json-out", insp_out, expected=0,
+        )
+        insp_data = self.load(insp_out)
+        # id=1（单行原文）与 id=2（含 \\n 原文）均须计入 real_nl_leak；id=3（原文已有真实 \n）不计
+        self.assertEqual(insp_data["global_stages"]["1"]["real_nl_leak"], 2)
+        self.assertIn("真实回车泄漏=2", res_insp.stdout)
+        # 仅英文源术语 Port，North 命中全角标点告警，日文/CJK 源术语全部 0 误报
+        th = insp_data["term_health"]
+        self.assertEqual(th["fullwidth_punct_count"], 1)
+        self.assertEqual([x["term"] for x in th["fullwidth_punct_terms"]], ["Port，North"])
+
+        # ---- P1-5: build_web_packs.py ||<id>|| 分组 + audit 提示词纳入 consistency + qa_check --patch-severity ----
+        pipe_grp_rows = [
+            {"id": 1, "file": "ev.json", "key": "events.json:||EV900||title", "stage": 1, "original": "Event A title", "translation": "事件甲标题"},
+            {"id": 2, "file": "ev.json", "key": "events.json:||EV900||body", "stage": 1, "original": "Event A body", "translation": "事件甲正文"},
+            {"id": 3, "file": "ev.json", "key": "events.json:||EV900||choice", "stage": 1, "original": "Event A choice", "translation": "事件甲选项"},
+            {"id": 4, "file": "ev.json", "key": "events.json:||EV901||title", "stage": 1, "original": "Event B title", "translation": "事件乙标题"},
+            {"id": 5, "file": "ev.json", "key": "events.json:||EV901||body", "stage": 1, "original": "Event B body", "translation": "事件乙正文"},
+            {"id": 6, "file": "ev.json", "key": "events.json:||EV901||choice", "stage": 1, "original": "Event B choice", "translation": "事件乙选项"},
+        ]
+        pg_src = self.save("pipe_grp_src.json", pipe_grp_rows)
+        pg_packs = self.root / "pipe_grp_packs"
+        self.run_cli(
+            "build_web_packs.py", "--strings", pg_src, "--mode", "audit",
+            "--max-items", "4", "--out-dir", pg_packs, expected=0,
+        )
+        pg_idx = self.load(pg_packs / "index.json")
+        self.assertEqual(pg_idx["summary"]["grouped_items"], 6)
+        pg_p1 = self.load(pg_packs / "pack_001.json")
+        pg_p2 = self.load(pg_packs / "pack_002.json")
+        self.assertEqual([x["uid"] for x in pg_p1["items"]], ["1", "2", "3"])
+        self.assertEqual([x["uid"] for x in pg_p2["items"]], ["4", "5", "6"])
+        # audit 提示词包含可选第 3 档 consistency 且保留 must_fix / polish
+        for marker in ("must_fix", "consistency", "术语与前后一致", "polish"):
+            self.assertIn(marker, pg_p1["prompt_gem_body"])
+
+        # qa_check.py --patch-severity 支持 all / must_fix / must_fix_and_consistency
+        sev_audit = self.root / "sev_audit"
+        sev_audit.mkdir()
+        (sev_audit / "pack_001_audit.json").write_text(
+            json.dumps({
+                "pack_id": "pack_001",
+                "checked_count": 3,
+                "findings": [
+                    {"uid": "1", "severity": "must_fix", "category": "mistranslation", "issue": "必改", "suggestion": "甲标题改"},
+                    {"uid": "2", "severity": "consistency", "category": "term", "issue": "一致", "suggestion": "甲正文改"},
+                    {"uid": "3", "severity": "polish", "category": "tone", "issue": "润色", "suggestion": "甲选项改"},
+                ],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        (sev_audit / "pack_002_audit.json").write_text(
+            json.dumps({"pack_id": "pack_002", "checked_count": 3, "findings": []}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        for sev_flag, expected_uids in (
+            ("all", ["1", "2", "3"]),
+            ("must_fix_and_consistency", ["1", "2"]),
+            ("must_fix", ["1"]),
+        ):
+            out_p = self.root / f"patch_{sev_flag}.json"
+            self.run_cli(
+                "qa_check.py", "--packs-dir", pg_packs, "--audit-dir", sev_audit,
+                "--export-patch", out_p, "--patch-severity", sev_flag, expected=0,
+            )
+            self.assertEqual([p["uid"] for p in self.load(out_p)["patches"]], expected_uids)
+
+        # ---- P2-2: qa_check.py --audit-dir 透传 --ignore-bracket-labels 与 --protect-bracket-regex ----
+        br_rows = [
+            {"id": 1, "file": "ui.json", "key": "u1", "stage": 1, "original": "[Start Task] Go [q:Slot]", "translation": "旧译"},
+            {"id": 2, "file": "ui.json", "key": "u2", "stage": 1, "original": "[ns:hero] [Locked]", "translation": "旧译二"},
+        ]
+        br_src = self.save("p2_br_src.json", br_rows)
+        br_packs = self.root / "p2_br_packs"
+        self.run_cli("build_web_packs.py", "--strings", br_src, "--mode", "audit", "--max-items", "10", "--out-dir", br_packs, expected=0)
+        br_audit = self.root / "p2_br_audit"
+        br_audit.mkdir()
+        (br_audit / "pack_001_audit.json").write_text(
+            json.dumps({
+                "pack_id": "pack_001",
+                "checked_count": 2,
+                "findings": [
+                    {"uid": "1", "severity": "must_fix", "category": "mistranslation", "issue": "补译方括号标签", "suggestion": "[开始任务] 出发 [q:Slot]"},
+                    {"uid": "2", "severity": "must_fix", "category": "mistranslation", "issue": "误译自定义命名空间", "suggestion": "[英雄] [已锁定]"},
+                ],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        # 不传 --ignore-bracket-labels 时两条均被标 mark_mismatch
+        patch_strict = self.root / "p2_br_strict.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", br_packs, "--audit-dir", br_audit,
+            "--export-patch", patch_strict, expected=0,
+        )
+        strict_anoms = {p["uid"]: p["anomalies"] for p in self.load(patch_strict)["patches"]}
+        self.assertIn("mark_mismatch", strict_anoms["1"])
+        self.assertIn("mark_mismatch", strict_anoms["2"])
+
+        # 透传 --ignore-bracket-labels + 自定义 --protect-bracket-regex "^\[ns:"：
+        # uid 1 合法翻译 [Start Task] 且保留 [q:Slot] -> 无 mark_mismatch；uid 2 破坏 [ns:hero] -> 仍标 mark_mismatch
+        patch_relaxed = self.root / "p2_br_relaxed.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", br_packs, "--audit-dir", br_audit,
+            "--ignore-bracket-labels", "--protect-bracket-regex", r"^\[ns:",
+            "--export-patch", patch_relaxed, expected=0,
+        )
+        relaxed_anoms = {p["uid"]: p["anomalies"] for p in self.load(patch_relaxed)["patches"]}
+        self.assertNotIn("mark_mismatch", relaxed_anoms["1"])
+        self.assertIn("mark_mismatch", relaxed_anoms["2"])
+
+    def test_global_audit_api_constraints_whitespace_suggestion_br_and_stutter_allowlist(self) -> None:
+        # ---- 1. run_mt_api.py --mode audit 透传 --ignore-bracket-labels / --protect-bracket-regex /
+        #        --allow-extra-paired-tags / --context-byte-limit，并拦截 E_AUDIT_INVISIBLE_CHAR 与 E_AUDIT_BYTE_LIMIT ----
+        api_rows = [
+            {
+                "id": 1, "file": "ui.json", "key": "u1", "stage": 1,
+                "original": "[Start Task] Go [q:Slot]", "translation": "旧译一 [q:Slot]",
+                "context": "最大 28 UTF-8 字节",
+            },
+            {
+                "id": 2, "file": "ui.json", "key": "u2", "stage": 1,
+                "original": "[ns:hero] Plain", "translation": "[ns:hero] 旧译二",
+                "context": "",
+            },
+        ]
+        api_src = self.save("ga_api_src.json", api_rows)
+        api_packs = self.root / "ga_api_packs"
+        self.run_cli(
+            "build_web_packs.py", "--strings", api_src, "--mode", "audit",
+            "--max-items", "10", "--out-dir", api_packs, expected=0,
+        )
+
+        # 未开 --ignore-bracket-labels 时 [Start Task] -> [开始任务] 会触发 E_AUDIT_MARK_MISMATCH 返修；
+        # 开启 --ignore-bracket-labels + --allow-extra-paired-tags b + --context-byte-limit auto 后：
+        # 第 1 次回复含零宽字符 + 超字节上限 -> 触发 E_AUDIT_INVISIBLE_CHAR & E_AUDIT_BYTE_LIMIT 返修；
+        # 第 2 次回复合法翻译方括号标签、保留 [q:Slot]、加合法成对 <b> 且未超字节上限 -> PASS 且最终 aggregate_audit 0 硬异常
+        api_out = self.root / "ga_api_out"
+        bad_reply = json.dumps({
+            "checked_count": 2,
+            "findings": [
+                {"uid": "1", "severity": "must_fix", "category": "term", "issue": "含零宽且超长", "suggestion": "[开始任务] 出发\u200b 这是一段明显超过二十八字节的译文 [q:Slot]"},
+                {"uid": "2", "severity": "must_fix", "category": "format", "issue": "误译命名空间", "suggestion": "[英雄] <b>新译</b>"},
+            ],
+        }, ensure_ascii=False)
+        good_reply = json.dumps({
+            "checked_count": 2,
+            "findings": [
+                {"uid": "1", "severity": "must_fix", "category": "term", "issue": "补译方括号标签", "suggestion": "[开始任务] 走 [q:Slot]"},
+                {"uid": "2", "severity": "polish", "category": "tone", "issue": "加粗强调", "suggestion": "[ns:hero] <b>普通</b>"},
+            ],
+        }, ensure_ascii=False)
+
+        responses = iter([
+            {"choices": [{"message": {"content": bad_reply}}], "usage": {"prompt_tokens": 10, "completion_tokens": 5}},
+            {"choices": [{"message": {"content": good_reply}}], "usage": {"prompt_tokens": 12, "completion_tokens": 6}},
+        ])
+        requests_seen: list[bytes] = []
+
+        def fake_transport(req):
+            requests_seen.append(req.data)
+            return next(responses)
+
+        old_key = os.environ.get("MT_API_KEY")
+        os.environ["MT_API_KEY"] = "offline-test-key"
+        try:
+            rc = api.main([
+                "--packs-dir", str(api_packs), "--out-dir", str(api_out),
+                "--ignore-bracket-labels",
+                "--protect-bracket-regex", r"^\[(?:q|ns):",
+                "--allow-extra-paired-tags", "b",
+                "--context-byte-limit", "auto",
+                "--execute",
+            ], transport=fake_transport, sleep_fn=lambda _: None)
+        finally:
+            if old_key is None:
+                os.environ.pop("MT_API_KEY", None)
+            else:
+                os.environ["MT_API_KEY"] = old_key
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(requests_seen), 2)
+        retry_prompt = requests_seen[1].decode("utf-8")
+        self.assertIn("E_AUDIT_INVISIBLE_CHAR", retry_prompt)
+        self.assertIn("E_AUDIT_BYTE_LIMIT", retry_prompt)
+        self.assertIn("E_AUDIT_MARK_MISMATCH", retry_prompt)
+        summary_api = self.load(api_out / "audit_summary.json")
+        self.assertEqual(summary_api["passed_packs"], 1)
+        self.assertEqual(summary_api["suggestion_hard_anomaly_count"], 0)
+
+        # run_mt_api.py 翻译模式同样透传 --ignore-bracket-labels / --allow-extra-paired-tags / --context-byte-limit
+        tr_packs = self.root / "ga_tr_packs"
+        self.run_cli(
+            "build_web_packs.py", "--strings", api_src, "--mode", "translate",
+            "--max-items", "10", "--out-dir", tr_packs, expected=0,
+        )
+        tr_out = self.root / "ga_tr_out"
+        tr_reply = json.dumps({"1": "[开始任务] 走 [q:Slot]", "2": "[ns:hero] <b>普通</b>"}, ensure_ascii=False)
+        os.environ["MT_API_KEY"] = "offline-test-key"
+        try:
+            rc_tr = api.main([
+                "--packs-dir", str(tr_packs), "--out-dir", str(tr_out),
+                "--ignore-bracket-labels",
+                "--protect-bracket-regex", r"^\[(?:q|ns):",
+                "--allow-extra-paired-tags", "b",
+                "--context-byte-limit", "auto",
+                "--execute",
+            ], transport=lambda _r: {"choices": [{"message": {"content": tr_reply}}], "usage": {}}, sleep_fn=lambda _: None)
+        finally:
+            if old_key is None:
+                os.environ.pop("MT_API_KEY", None)
+            else:
+                os.environ["MT_API_KEY"] = old_key
+        self.assertEqual(rc_tr, 0)
+        self.assertEqual(self.load(tr_out / "run_manifest.json")["packs"]["pack_001"]["status"], "passed")
+
+        # 独立单测 validate_audit_pack：<br> 与 &lt;br&gt; 混用判 E_AUDIT_MARK_MISMATCH，纯丢 <br> 在汇总标 newline_diff
+        br_pack = {
+            "pack_id": "pack_br",
+            "items": [
+                {"uid": "b1", "key": "kb1", "file": "f.json", "original": "Line 1&lt;br&gt;Line 2", "existing_translation": "第一行&lt;br&gt;第二行"},
+                {"uid": "b2", "key": "kb2", "file": "f.json", "original": "Line 1<br>Line 2", "existing_translation": "第一行<br>第二行"},
+            ],
+        }
+        br_errs = qc.validate_audit_pack(
+            br_pack,
+            {
+                "checked_count": 2,
+                "findings": [
+                    {"uid": "b1", "severity": "polish", "category": "format", "issue": "误反转义", "suggestion": "第一行<br>第二行"},
+                ],
+            },
+            check_suggestions=True,
+        )
+        self.assertEqual([e["code"] for e in br_errs], ["E_AUDIT_MARK_MISMATCH"])
+        br_anoms = qc._compute_audit_suggestion_anomalies("Line 1<br>Line 2", "第一行<br>第二行", "第一行第二行")
+        self.assertIn("newline_diff", br_anoms)
+
+        # ---- 2. qa_check.py 纯空白 suggestion: "   " 在 Markdown 表格、长条目折叠与 CSV 统一渲染「待人裁（未提供替换译文）」----
+        long_orig = "A long narration passage with over one hundred twenty characters to trigger details folding in the audit report output cleanly. " * 2
+        long_old = "一段超过一百字的长译文用于验证纯空白建议在折叠块里也会正确渲染为待人裁提示，而不是空白格。" * 2
+        ws_rows = [
+            {"id": 11, "file": "ui.json", "key": "k11", "stage": 1, "original": "Short line", "translation": "短句现译"},
+            {"id": 12, "file": "ui.json", "key": "k12", "stage": 1, "original": long_orig, "translation": long_old},
+        ]
+        ws_src = self.save("ga_ws_src.json", ws_rows)
+        ws_packs = self.root / "ga_ws_packs"
+        self.run_cli("build_web_packs.py", "--strings", ws_src, "--mode", "audit", "--max-items", "10", "--out-dir", ws_packs, expected=0)
+        ws_audit = self.root / "ga_ws_audit"
+        ws_audit.mkdir()
+        (ws_audit / "pack_001_audit.json").write_text(
+            json.dumps({
+                "pack_id": "pack_001",
+                "checked_count": 2,
+                "findings": [
+                    {"uid": "11", "severity": "must_fix", "category": "term", "issue": "待主校定译", "suggestion": "   \n\n\n\n  "},
+                    {"uid": "12", "severity": "polish", "category": "tone", "issue": "长段待裁", "suggestion": "   "},
+                ],
+            }, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        ws_csv = self.root / "ga_ws.csv"
+        ws_patch = self.root / "ga_ws_patch.json"
+        self.run_cli(
+            "qa_check.py", "--packs-dir", ws_packs, "--audit-dir", ws_audit,
+            "--export-csv", ws_csv, "--export-patch", ws_patch, expected=0,
+        )
+        ws_summary = self.load(ws_audit / "audit_summary.json")
+        self.assertEqual(ws_summary["pending_adjudication"], 2)
+        self.assertEqual(ws_summary["pending_must_fix"], 1)
+        ws_md = (ws_audit / "audit_report.md").read_text(encoding="utf-8")
+        # uid=11 虽含多换行空白但属于待人裁，必须落在短表格行中并显示待人裁文案，不能渲染成空白格
+        short_row = next(line for line in ws_md.splitlines() if "`11`" in line and line.startswith("|"))
+        self.assertIn("待人裁（未提供替换译文）", short_row)
+        self.assertIn("- **建议**：待人裁（未提供替换译文）", ws_md)
+        ws_csv_rows = list(csv.reader(ws_csv.read_text(encoding="utf-8-sig").splitlines()))
+        self.assertEqual(len(ws_csv_rows), 3)
+        self.assertEqual(ws_csv_rows[1][8], "待人裁（未提供替换译文）")
+        self.assertEqual(ws_csv_rows[2][8], "待人裁（未提供替换译文）")
+        self.assertEqual(len(self.load(ws_patch.with_name("ga_ws_patch_pending.json"))["pending"]), 2)
+
+        # ---- 3. style_lint.py L_FUNC_STUTTER 新增高频合法白名单 0 误报，真实叠字仍精准命中 ----
+        legit_new = [
+            ("n1", "这的的确确是他的亲笔信。"),
+            ("n2", "是是是，我马上就去办。"),
+            ("n3", "山谷里的植被被大火烧光了。"),
+            ("n4", "这件事绝不能草草了了。"),
+            ("n5", "我对古代历法不甚了了。"),
+            ("n6", "正所谓小时了了，大未必佳。"),
+            ("n7", "那位老战将将令旗递给副官。"),
+        ]
+        real_bad = [
+            ("b1", "这的的确确是的的错字。"),
+            ("b2", "那是是真的吗？"),
+            ("b3", "山坡草被被风吹歪了。"),
+            ("b4", "他们早就草草出发了了。"),
+        ]
+        st_entries = [
+            {"uid": uid, "key": uid, "file": "demo.json", "original": "Test line.", "translation": zh, "context": "", "speaker": ""}
+            for uid, zh in (*legit_new, *real_bad)
+        ]
+        st_rep = sl.lint_corpus(st_entries)
+        st_uids = {f["uid"] for f in st_rep["findings"] if f["code"] == "L_FUNC_STUTTER"}
+        self.assertEqual(st_uids, {"b1", "b2", "b3", "b4"})
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
   1. 角色声线与敬称一致（L_VOICE_FORBIDDEN [high]、L_VOICE_HONORIFIC [medium]，检查前剥离 <i>...</i> 舞台旁白）
   2. 原译否定极性筛查（L_NEGATION_MISMATCH [low]，仅限拉丁语系原文，含高频惯用语与反义疑问豁免）
   3. 翻译腔扫描（L_TRANSLATIONESE [low]）
-  4. 错别字与全库异体分裂（L_TYPO_VARIANT [high]、L_VARIANT_DRIFT [medium]）
+  4. 错别字、虚词叠字与全库异体分裂（L_TYPO_VARIANT [high]、L_FUNC_STUTTER [medium]、L_VARIANT_DRIFT [medium]）
   5. 跨文件/跨分片未登记次级专名漂移（L_TERM_DRIFT [medium]，仅限拉丁语系原文，含最长 span 覆盖掩码与 Pass C 降噪）
   6. 可选非中式世界观文化穿越词（L_WORLDVIEW_ANACHRONISM [low]，默认关闭，仅 --worldview non-cn 开启）
 """
@@ -210,7 +210,6 @@ DEFAULT_TYPO_VARIANTS: tuple[tuple[str, str], ...] = (
 
 DEFAULT_VARIANT_PAIRS: tuple[tuple[str, str], ...] = (
     ("账号", "帐号"),
-    ("登录", "登陆"),
     ("作为", "做为"),
     ("其他", "其它"),
     ("部署", "布署"),
@@ -223,6 +222,45 @@ DEFAULT_VARIANT_PAIRS: tuple[tuple[str, str], ...] = (
     ("痕迹", "痕跡"),
     ("好象", "好像"),
 )
+
+# 4b. 高频中文虚词/助词相邻叠字错别字（高信噪比确定性检测 + 精准合法跨词邻接白名单）
+FUNC_STUTTER_RE = re.compile(r"([的在着了都把被将是此这那])\1")
+FUNC_STUTTER_ALLOW_RE = re.compile(
+    r"目的的|的的确确"
+    r"|现在在|存在在|实实在在|所在在|内在在|外在在"
+    r"|执着着|沉着着"
+    r"|了了解|不了了|明了了|终了了|草草了了|不甚了了|小时了了|了了无几|了了分明|了了数语|了了数笔|了了于心"
+    r"|大都都|首都都|古都都|国都都|王都都|帝都都|成都都|故都都"
+    r"|一把把|火把把"
+    r"|棉被被|植被被"
+    r"|大将将|老将将|主将将|副将将|武将将|战将将|神将将|名将将|守将将|将将好|将将够"
+    r"|但是是|总是是|可是是|只是是|还是是|或是是|是是非|是是是"
+    r"|(?:因|如|从|至|自)此此(?:处|地|次|事|时|人|物|刻|番|类|种|后|前|外|间)"
+)
+
+
+def _check_func_stutter(entry: Row, zh_clean: str) -> list[Row]:
+    if not CJK_RE.search(zh_clean):
+        return []
+    matches = list(FUNC_STUTTER_RE.finditer(zh_clean))
+    if not matches:
+        return []
+    allow_spans = [am.span() for am in FUNC_STUTTER_ALLOW_RE.finditer(zh_clean)]
+    out: list[Row] = []
+    for m in matches:
+        s, e = m.span()
+        if any(a_s <= s and e <= a_e for a_s, a_e in allow_spans):
+            continue
+        ctx = zh_clean[max(0, s - 2) : min(len(zh_clean), e + 2)]
+        out.append({
+            "code": "L_FUNC_STUTTER",
+            "severity": "medium",
+            "uid": entry["uid"],
+            "file": entry["file"],
+            "key": entry["key"],
+            "detail": f"疑似虚词/助词叠字错别字「{m.group(0)}」（片段：{ctx}），请核对是否误输入",
+        })
+    return out
 
 # --- 5. 跨片次级专名漂移 ---
 TERM_DRIFT_COMMON_EN = frozenset({
@@ -1437,6 +1475,11 @@ def lint_corpus(
                         "key": entry["key"],
                         "detail": f"疑似错别字/非规范写法「{bad}」，建议改为「{good}」",
                     }, entry)
+
+        # 4b. 高频虚词/助词相邻叠字错别字
+        if is_enabled("L_FUNC_STUTTER", uid):
+            for st_fd in _check_func_stutter(entry, zh_clean):
+                add_finding(st_fd, entry)
 
         # 4c. 收集全库异体对统计
         for a, b in variant_pairs:

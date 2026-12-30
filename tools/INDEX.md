@@ -4,18 +4,19 @@
 
 | 名称 | 路径 | 用途 | 依赖 |
 |---|---|---|---|
-| 快照盘点 | [tools/mt/inspect_pz_snapshot.py](mt/inspect_pz_snapshot.py) | 统计文件、阶段、换行与引号 | Py |
+| 快照盘点 | [tools/mt/inspect_pz_snapshot.py](mt/inspect_pz_snapshot.py) | 统计文件、阶段、真/转义换行、疑似技术 ID、术语自检与事件候选 | Py |
 | 专名与声线 | [tools/mt/prescan_entities.py](mt/prescan_entities.py) | 筛选隐性定译和角色对白 | Py |
-| 风格抽样 | [tools/mt/extract_style_samples.py](mt/extract_style_samples.py) | 生成已校样本和盲测清单 | Py |
-| 切包 | [tools/mt/build_web_packs.py](mt/build_web_packs.py) | 按指南、术语与上下文生成翻译/试校/二审批次（含输入构成与 `context` 膨胀提醒、`--omit-context`） | Py |
-| 离线工作台 | [tools/mt/web_workbench.html](mt/web_workbench.html) | 逐包交换提示词、译文与独立二审结果 | 浏览器 |
-| 批量翻译 | [tools/mt/run_mt_api.py](mt/run_mt_api.py) | 预演（汇总跨包总 Token）或提交翻译/二审批次、维护跨批台账 | Py；执行需模型服务 |
-| 译文 QA | [tools/mt/qa_check.py](mt/qa_check.py) | 校验译文/标点/拼音/零汉字/最长 span 术语与换行，指南审计阻断违规导出，`--audit-dir --export-patch` 分流待人裁 | Py |
-| 全库精检 | [tools/mt/style_lint.py](mt/style_lint.py) | 全语料检查角色禁词、译腔、错字异体与跨片专名漂移 | Py |
-| 剧本审读 | [tools/mt/render_script.py](mt/render_script.py) | 导出纯中文剧本、富化多语核真补丁并按旧值守卫回写 | Py |
+| 风格抽样 | [tools/mt/extract_style_samples.py](mt/extract_style_samples.py) | 生成已校样本和盲测清单（低 stage 可 `--fallback-stage` 现状采样） | Py |
+| 切包 | [tools/mt/build_web_packs.py](mt/build_web_packs.py) | 生成翻译/试校/二审批次（含 `context` 膨胀提醒、`--omit-context`、`\|\|<id>\|\|` 分组） | Py |
+| 离线工作台 | [tools/mt/web_workbench.html](mt/web_workbench.html) | 逐包交换提示词、译文与独立二审结果（支持可选 `consistency` 档） | 浏览器 |
+| 批量翻译 | [tools/mt/run_mt_api.py](mt/run_mt_api.py) | 预演或提交翻译/二审批次（透传标签/字节约束、二审拦硬异常）、维护跨批台账 | Py；执行需模型服务 |
+| 译文 QA | [tools/mt/qa_check.py](mt/qa_check.py) | 校验译文/标点/拼音/零宽/括号变量/字节上限/成对标签/术语与换行；二审支持硬异常门禁、分卡、BOM CSV/标点分表、直达链接与补丁导出 | Py |
+| 全库精检 | [tools/mt/style_lint.py](mt/style_lint.py) | 全语料检查角色禁词、译腔、错字、虚词叠字、异体与跨片专名漂移 | Py |
+| 剧本审读 | [tools/mt/render_script.py](mt/render_script.py) | 导出纯中文剧本、富化多语核真补丁并按旧值与盲读双语核真硬锁回写 | Py |
 | ParaTranz | [tools/paratranz/tools/Invoke-Paratranz.ps1](paratranz/tools/Invoke-Paratranz.ps1) | 读取公告与快照（兼容私密项目），预演吐 12 位确认码，多人高危写强制 `-ConfirmHash` | PS；按接口需令牌 |
 | 字体体检 | [tools/utils/audit_font_metrics.py](utils/audit_font_metrics.py) | 只读体检垂直度量、字形外框、居中标点、TTF 绕向、许可与覆盖（标尺图仅供内部排雷） | Py、fontTools |
 | 字体校准 | [tools/utils/calibrate_font.py](utils/calibrate_font.py) | 按需校准字面缩放、基线偏移、`hhea`/`OS/2` 行高与 TTF 绕向修复（`--fix-winding` 清失效 hinting） | Py、fontTools |
+| 字体实机画廊 | [tools/utils/build_font_gallery.py](utils/build_font_gallery.py) | 生成跨引擎离线字体对照画廊与硬门禁（原版首位/同源依据/等分辨率/硬伤阻断；支持手机 1:1 特写轮播） | Py（裁切按需 Pillow） |
 | 后台截图 | [tools/utils/capture_window.py](utils/capture_window.py) | 按标题/句柄抓取指定窗口客户区（含 DPI 裁切与黑帧检测） | Windows、Py、Pillow |
 | 试玩反馈伴侣 | [tools/utils/playtest_companion/README.md](utils/playtest_companion/README.md) | 跨引擎 S5 后台托盘伴侣：`Alt+Q` 定格画红框/写备注、采日志增量与 `issues.jsonl` 落盘 | Windows、Py、Pillow |
 | Patch Kit 打包 | [tools/release/New-PatchKitPackage.ps1](release/New-PatchKitPackage.ps1) | 按 spec 构建 Overlay/Sidecar/DiffInstaller 零原版补丁包 | PS |

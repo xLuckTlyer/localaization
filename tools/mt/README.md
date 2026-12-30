@@ -1,30 +1,26 @@
 # AI 辅助翻译与定点试校工具套件 v1.8
 
-这套工具用 Python 标准库处理本地词条和术语表，默认离线。模型 API 只有在显式执行时才联网。无需实际项目即可[离线试跑](../../examples/README.md)。
-**① 公告与快照盘点 → ② 预扫、隔离结果 → ③ 阶段 A 盲抽定稿指南（过开跑闸），阶段 B 试点/全量分目录切包 → ④ 翻译或试校（试点过扩量闸再扩全量） → ⑤ 同口径 QA、独立二审与剧本核真、人工裁决、另存新版后复检与导出**。
+纯 Python 3 标准库，默认离线（仅 `run_mt_api.py --execute` 联网）。可先[离线试跑](../../examples/README.md)，按 [S3](../../skills/s3-ai-translate-and-qa.md) 推进，写手/审校分别读[写手基线](../../knowledge/translation-craft-and-polish.md)与[审校清单](../../knowledge/translation-audit-checklist.md)，异常查[防漂移卡](../../knowledge/ai-mt-anti-drift.md)。
 
-首次操作先读 [S3 操作流程](../../skills/s3-ai-translate-and-qa.md)（写手侧读[写手基线](../../knowledge/translation-craft-and-polish.md)，审校侧读[独立审校与排雷清单](../../knowledge/translation-audit-checklist.md)）。出现术语漂移、重复句误覆盖或复测失真时，查[防漂移知识卡](../../knowledge/ai-mt-anti-drift.md)。
+## 工具清单（参数详参各脚本 `--help`）
 
-## 工具清单
-
-| 文件 | 作用 |
+| 文件 | 核心职责与新增护栏 |
 |---|---|
-| `inspect_pz_snapshot.py` | **只读盘点**：直接读取分页 `s*.json` + `files.json` + `terms*.json`，统计按文件 × `stage` 的条数、词数与格式健康度（换行丢失 / 半角直引号 / 英文照搬），区分早期机翻底稿与人工在审稿，列出 `--key-filter` 完整事件候选 |
-| `extract_style_samples.py` | 从已校成品（默认 `stage >= 5`）按短/中/长与**文件体量平方根加权**分层抽样（多分页自动去重、样本带 `id`），同步写出 `*.meta.json` 抽样清单供盲测审计 |
-| `prescan_entities.py` | 从已校短条反查定译，预扫目标专名、抽取角色对白样本并生成声音卡模板 |
-| `build_web_packs.py` | 筛选待译/待校词条（`--mode translate\|review\|audit`，按 `stage`/文件名/`--key-filter` 过滤并自动识别下划线与三段冒号事件分组防腰斩、`--omit-key`/`--omit-context`），单文件包头部声明文件并用单行紧凑条目 JSON 降壳开销，支持跨语种词数/词边界与 Token 估算、`index.json` 输入构成拆解与非阻断 `W_CONTEXT_BLOAT`/`W_CONTEXT_HTML` 提醒、A/B 档术语动态注入（支持显式 `"tier": "strict"\|"context"` 与斜杠专名豁免）、自动封签 `style_guide_sha256`、`announcements_sha256` 与次级 `--reference-card` |
-| `run_mt_api.py` | 默认零联网预演（末尾汇总跨包待跑估算总 Token，纯展示不阻断）；授权执行支持 OpenAI 兼容接口与 Gemini、逐包 QA 返修、断点续跑、滚动锁表，并自动汇总独立二审报告 |
-| `qa_check.py` | 本地确定性 QA 硬门禁与审计器：按 `index.json` 顺序校验 ID 覆盖、空译文、多引擎占位符/富文本与 `&lt;tag&gt;` 计数（`--ignore-bracket-labels` 可豁免非 BBCode 可译方括号文本标签）、`<br>`/`&lt;br&gt;` 与通用换行（兼容 `\r\r\n` 并容忍孤立 `\r` 差异）、HTML 实体解码后数字核对、连续英文与非拉丁外文残留（`W_NON_LATIN_RESIDUAL`）、不含汉字译文告警（`W_ZERO_CJK_TRANSLATION`，`--no-zero-cjk-check` 可关）、R4 汉语拼音漏键（`W_IME_PINYIN_LEAK`）、斜杠英文/成对格式符、中文标点与空格（`--ignore-cjk-space`）及跨语种硬术语（最长 span 原文掩码防长术语误报短子术语）；支持 `--compare-baseline`（附 `W_NUM_WORD_DROPPED`）、`--render-diff`、`--audit-guide`（`--strict-guide` 或 `--export-pz` 阻断违规/局部导出）、`--audit-dir`（支持 `--export-patch` / `--patch-severity` 导出候选补丁与独立 `*_pending.json` 待人裁分流清单）与 `--export-pz` |
-| `style_lint.py` | **全语料确定性风格精检**：支持 `--packs-dir`+`--trans-dir` 或 `--strings`（兼容 `results`/`items`/`strings`/`units`/`entries`/`terms` 容器键与 `--json-key`），检查角色禁词与敬称（`L_VOICE_FORBIDDEN`/`L_VOICE_HONORIFIC`，先剥离 `<i>...</i>` 舞台旁白）、拉丁语系否定极性（`L_NEGATION_MISMATCH` [low]）、翻译腔（`L_TRANSLATIONESE`）、错字/异体分裂（`L_TYPO_VARIANT`/`L_VARIANT_DRIFT`）、跨分片未登记专名漂移（`L_TERM_DRIFT`，最长 span 术语去重 + Pass C 降噪）及可选 `--worldview non-cn` 文化穿越词（`L_WORLDVIEW_ANACHRONISM` [low]）；默认返回 0，`--fail-on high\|medium\|low` 作门禁 |
-| `render_script.py` | **纯中文剧本导出、补丁双语核真与安全回写（v2）**：兼容 `units`/`entries`/`terms`/`strings` 容器键与 `--json-key`；`export` 默认输出零噪音 `clean` 剧本（连续选项自动合并单 `=== 选项菜单 ===` 头，支持 `--format clean\|legacy`、`--profile general\|ink`、角色/情绪映射、锁定前缀保护、极端边界 `<!-- raw:NNN -->` 自检）与旧值 `manifest.json`；`enrich-patch` 合并稀疏补丁、manifest/语料、多语种原稿（`--extra-lang` 支持 JSON/TSV）及同文件前后上下文（`--context-window`）为核真 JSON 与可选 `--render-md`；`apply` 凭双重旧值断言、锁定前缀防篡改与 `dup_of` 冲突/传播守卫安全回写 `--script` 或 `--patch` |
-| `web_workbench.html` | 单文件离线 HTML 协作工作台：双击即用，加载 `pack_*.json` 一键复制给网页 AI，贴回译文或二审结果实时校验（同步 HTML 实体解码、XML 转义标签防混用、换行归一、标点/空格与 `W_NON_LATIN_RESIDUAL`，R4 拼音表终检由 `qa_check.py` 执行）并下载 JSON |
-| `test_mt_tools.py` | 纯离线回归单测（`python -B .\tools\mt\test_mt_tools.py`），覆盖盘点、抽样、预扫、切包、参考卡、API 模拟返修、独立二审、工作台及 v1.8 QA/Linter 全部门禁 |
-| `test_render_script.py` | 纯离线剧本 v2 回归单测（`python -B .\tools\mt\test_render_script.py`），覆盖 `clean`/`legacy` 往返、锁定前缀防篡改、连续选项合头、`ink` 档位、`dup_of` 守卫、容器键及 `enrich-patch` 多语核真 |
+| `inspect_pz_snapshot.py` | 只读盘点 `s*.json`/`files.json`/`terms*.json`：文件×`stage`、真/转义换行、真实回车泄漏、疑似技术 ID 分流、术语表自检（全角标点/零命中）及 `prefix_id_`/三段冒号/`\|\|<id>\|\|` 事件候选 |
+| `extract_style_samples.py` | 从已校成品（默认 `stage >= 5`；低 `stage` 传 `--fallback-stage` 现状采样并标非终稿）分层去重抽样并输出 `*.meta.json` |
+| `prescan_entities.py` | 从已校短条反查定译，预扫专名、角色对白样本与声音卡模板 |
+| `build_web_packs.py` | 切分 `translate\|review\|audit` 批次（组保护、`--omit-key`/`--omit-context`、单文件紧凑 JSON、`input_breakdown` 与 `W_CONTEXT_BLOAT`/`W_CONTEXT_HTML`、A/B 档与显式 `"tier"` 术语、指南/公告/参考卡 SHA-256 封签） |
+| `run_mt_api.py` | 默认零联网预演（汇总估算总 Token）；授权执行支持 OpenAI 兼容/Gemini、逐包 QA 返修（透传 `--ignore-bracket-labels`/`--protect-bracket-regex`/`--allow-extra-paired-tags`/`--context-byte-limit`，二审拦空改/破坏标记/零宽/超字节）、续跑、滚动锁表与二审汇总 |
+| `qa_check.py` | 确定性 QA 硬门禁：ID/空译/占位符/富文本（默认保护 `[q:...]`/`[var:...]` 冒号变量，可配 `--protect-bracket-regex`、`--allow-extra-paired-tags` 校跨标签嵌套）、换行、`--context-byte-limit`、数字、残英文/非拉丁、零汉字、拼音漏键、`W_INVISIBLE_CHAR`、标点/空格与最长 span 术语；支持 `--compare-baseline`、`--render-diff`、`--audit-guide`（`--strict-guide`/`--export-pz` 阻断违规/缺包）、`--audit-dir`（全路径检建议硬异常、可选 `--strict-audit-suggestions` 退码 2、可选 `consistency` 档、分卡 `--split-by-file`、BOM CSV `--export-csv`/`--split-punctuation-csv`、`--pz-project-id` 直达链接、`--export-patch` 待人裁分流）与 `--export-pz` |
+| `style_lint.py` | 全语料确定性精检：角色禁词/敬称（剥 `<i>` 旁白）、否定极性、译腔、错字、虚词叠字（`L_FUNC_STUTTER`）、异体分裂（已去「登录/登陆」误报）、跨片专名漂移及 `--worldview non-cn`；`--fail-on` 作门禁 |
+| `render_script.py` | 纯中文剧本 v2（`export` 导 `clean` 剧本与 `manifest.json`；`enrich-patch` 挂多语原稿与上下文并留 `blind_zh` 溯源；`apply` 凭旧值断言、锁定前缀、`dup_of` 守卫与盲读 `bilingual_verified: true` 硬锁写入 `--out`） |
+| `web_workbench.html` | 单文件离线 HTML 工作台：加载 `pack_*.json` 实时校验译文或二审（含可选 `consistency` 档）并下载 JSON |
+| `test_mt_tools.py` / `test_render_script.py` | 纯离线回归单测（`python -B .\tools\mt\test_mt_tools.py` 与 `test_render_script.py`），覆盖全套件与剧本核真硬锁 |
 
-## 输入数据格式兼容说明
+## 输入数据兼容
 
-- **词条文件（`--strings`，支持多文件、通配符或目录）**：兼容 [ParaTranz 脚本](../paratranz/tools/Invoke-Paratranz.ps1) 的 `strings_all.json`、分页 `s*.json`（按自然页码顺序合并并按 `id` 去重）及单文件词条数组；`style_lint.py` 与 `render_script.py` 另兼容 `strings`/`units`/`entries`/`terms` 容器键、`{uid: zh}` 映射与显式 `--json-key <name>`。
-- **术语文件（`--terms`，可传多分页或通配符）**：兼容含 `results`/`terms` 数组的分页对象或纯术语数组 JSON。
+- `--strings`（多文件/通配符/目录）：兼容 [ParaTranz 脚本](../paratranz/tools/Invoke-Paratranz.ps1) 的 `strings_all.json`、分页 `s*.json` 及单文件数组；`style_lint.py` / `render_script.py` 另兼容 `strings`/`units`/`entries`/`terms` 容器键、`{uid: zh}` 与 `--json-key`。
+- `--terms`：兼容含 `results`/`terms` 数组的分页对象或纯术语数组 JSON。
 
 ## 从仓库根目录操作（PowerShell、Python 3.10+ 标准库）
 
@@ -125,7 +121,7 @@ python -B .\tools\mt\qa_check.py --packs-dir "$work/audit_packs" --audit-dir "$w
   --export-patch "$work/audit_patch.json" --patch-severity all
 ```
 
-查看 `audit/audit_report.md` 的必改与可选润色。格式通过不代表已采纳；加 `--export-patch` 可直接生成兼容 `render_script.py apply --patch` 的候选补丁（附缩句/数字/标签/非对白引号异常标红）与独立 `*_pending.json` 待人裁/冲突分流清单，严禁静默跳过待人裁项。单包或累计 ≥50 条零发现时抽查原文和现译。
+查看 `audit/audit_report.md`（紧凑表格 + 长条 `<details>` 折叠；加 `--split-by-file` 拆 `cards/*.md`，`--export-csv` 导 UTF-8 BOM CSV，`--split-punctuation-csv` 分纯标点表，`--pz-project-id` 附直达链接）。汇总自动标出空改/破坏标记/换行差/零宽/超字节上限等建议硬异常（加 `--strict-audit-suggestions` 退码 2 阻断）；`--export-patch`（`--patch-severity all|must_fix|must_fix_and_consistency`）同步分流 `*_pending.json` 待人裁清单。单包或累计 ≥50 条零发现须抽查。
 
 #### 核对上下文，裁决后另建新版
 
@@ -170,18 +166,16 @@ python -B .\tools\mt\qa_check.py @qaArgs --trans-dir "$work/v2_out" --report "$w
   --export-pz "$work/export" --export-stage 1
 ```
 
-## 预扫、切包与回复协议
+## 预扫、切包与协议要点
 
-- `confirmed_lexicon.json` 从已校标题（默认 `_(Title|AlternateTitle|Name)$`，`--title-key-regex` 可改）与带 `context` 短条取定译；`provisional_terms.json` 的 `unregistered_candidates` 仅供筛选，不自动入包。
-- `character_voices.template.json` 自动识别 `_(Character|NPC|Companion)_Title$`，也可用 `--characters` 指定；切包传 `--voices` 时仅注入本批命中的卡片。
-- `--announcements` 接收单页 ParaTranz JSON 或 Markdown，优先于指南并独立封签；可重复 `--extra-terms`（官方术语及别名优先）；未传 `--style-guide` 时默认附通用中文底线（`--polish-baseline`/`--no-polish-baseline` 可开关）。切包同时在 `index.json` 输出 `input_breakdown` 估算占比，遇 `W_CONTEXT_BLOAT`（`context` 超原文 1.5 倍且 ≥500 字）或 `W_CONTEXT_HTML`（含 HTML 排版代码）仅温和提醒不阻断：误打包可清洗或加 `--omit-context` 重切，确属必要语境则说明成本后继续。
-- `--dedup` 跨包标 `dup_of`，每条仍输出各自 UID；需统一复用时第 5 步加 `--propagate-dups`，缺主条拒绝导出。
-- 译文默认返回 `{"<uid>":"<译文>"}`；`--enable-discovery` 改用 `{"translations":{"<uid>":"<译文>"},"discovered_terms":[{"en":"...","zh":"...","type":"proper_noun|character_quirk","note":"..."}]}`。
-- `--mode audit` 采用稀疏二审协议：`{"checked_count":25,"findings":[{"uid":"<uid>","severity":"must_fix|polish","category":"mistranslation|omission|term|tone|punctuation|format|truncation","issue":"...","suggestion":"<可直接替换的完整建议译文，拿不准可留空>"}]}`，落盘自动按标准五字段裁剪。
+- `confirmed_lexicon.json` 取已校标题（`--title-key-regex` 可改）与带 `context` 短条；`unregistered_candidates` 不自动入包；`--voices` 仅注入本批命中角色卡。
+- `--announcements` 优先于指南并独立封签；`--extra-terms` 可重复（官方术语优先）；`input_breakdown` 报 `W_CONTEXT_BLOAT`/`W_CONTEXT_HTML` 仅提醒不阻断，可用 `--omit-context` 剥离。
+- `--dedup` 跨包标 `dup_of`，需统一复用时 QA/合稿传 `--propagate-dups`（缺主条拒导出）。
+- 译文默认 `{"<uid>":"<译文>"}`；`--enable-discovery` 用 `{"translations":{...},"discovered_terms":[{"en":"...","zh":"...","type":"proper_noun|character_quirk","note":"..."}]}`。
+- `--mode audit` 稀疏协议：`{"checked_count":25,"findings":[{"uid":"<uid>","severity":"must_fix|consistency|polish","category":"mistranslation|omission|term|tone|punctuation|format|truncation","issue":"...","suggestion":"<可替换整句或留空>"}]}`（`consistency` 可选），落盘裁剪五字段。
 
 ## API 执行边界与续跑
 
-- HTTP 429/500/502/503/504 或瞬时传输错最多重试 `--http-retries` 次（默认 3，0 禁用），优先遵循数字 `Retry-After`，否则从 `--retry-base-delay`（默认 5 秒）指数退避至 `--retry-max-delay`（默认 30 秒），与 QA 返修 `retries` 分开计数。
-- `run_mt_api.py` 默认预演（省略 `--dry-run` 亦不联网），`system` 放固定规则/公告/指南/次级参考卡，`user` 放动态术语/声线/已锁新增词与条目。**只有 `--execute` 会外发数据并可能计费**；首次调用、换服务商或外发敏感语料须先获明确授权。
-- `--provider openai` 走 Chat Completions（兼容服务用 `--base-url`），`--provider gemini` 走 `generateContent`；密钥仅从 `OPENAI_API_KEY` / `GEMINI_API_KEY` / `MT_API_KEY` 或 `--api-key-env` 指定的环境变量读取，严禁写入命令、日志或仓库。
-- 逐包本地 QA 返修（`--max-retries` 默认 2），`run_manifest.json` 记录 `passed`/`rework_needed`/`failed` 并支持断点续跑；仅通过包登记至 `discovered_registry.json`（先到先锁、冲突写入 `conflicts`），脚本不上传 ParaTranz。
+- HTTP 429/5xx 或瞬时错误按 `--http-retries`（默认 3）退避重试，优先遵循 `Retry-After`，与 QA 返修 `retries` 分开计数。
+- `run_mt_api.py` 默认预演不联网，**仅 `--execute` 外发并可能计费**；`--provider openai`（`--base-url` 接兼容服务）与 `gemini` 仅从环境变量读密钥（`OPENAI_API_KEY`/`GEMINI_API_KEY`/`MT_API_KEY`/`--api-key-env`）。
+- 逐包 QA 返修（`--max-retries` 默认 2），`run_manifest.json` 记账支持续跑；仅通过包写入 `discovered_registry.json`（先到先锁、冲突记 `conflicts`），不上传 ParaTranz。

@@ -17,7 +17,7 @@
 | Artifacts | `/projects/{id}/artifacts` | 需认证，查看导出信息 |
 | DownloadArtifact | `/projects/{id}/artifacts/download` | 需认证，用 `-OutFile` 指定 ZIP，省略时写入当前目录 |
 
-`Project`、`Files` 和 `Announcements` 均启用 `-OptionalAuth`：未设 `PARATRANZ_TOKEN` 时匿名读取公开项目；已设令牌时自动携带 Bearer 认证，兼容 `privacy=2` 私密项目（匿名访问返回 404）与成员内部公告。单页 JSON 可直接返回或用 `-OutFile` 保存。公告还支持 `-OutDir`，固定写入 `announcements.json`，同时给出时优先 `-OutFile`。
+`Project`、`Files` 和 `Announcements` 均启用 `-OptionalAuth`：未设 `PARATRANZ_TOKEN` 时匿名读取公开项目；已设令牌时自动携带 Bearer 认证，兼容 `privacy=2` 私密项目（匿名访问返回 404）与成员内部公告。单页 JSON 可直接返回或用 `-OutFile` 保存。公告还支持 `-OutDir`，固定写入 `announcements.json`，同时给出时优先 `-OutFile`。网页词条直达 URL 契约：`https://paratranz.cn/projects/{id}/strings?id={stringId}`（可配合 `qa_check.py --audit-dir --pz-project-id` 生成）。
 
 分页从 1 开始，默认请求 1000 条。以响应的 `results`、`page`、`pageSize`、`rowCount`、`pageCount` 为准；服务器可能降低每页上限。公告、术语和文件抽查均需自行逐页读取。不要把当前页长度当作总数。
 

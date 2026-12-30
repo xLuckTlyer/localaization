@@ -1281,9 +1281,17 @@ def parse_patch_file(patch_path: Path, manifest: Row) -> tuple[list[Row], dict[s
     except json.JSONDecodeError as exc:
         raise ValueError(f"补丁 JSON 解析失败（{patch_path}）：{exc}") from exc
 
+    top_is_blind = False
+    top_bilingual_verified = False
     if isinstance(payload, list):
         items = payload
     elif isinstance(payload, dict):
+        top_origin = payload.get("origin")
+        top_is_blind = (
+            payload.get("blind_zh") is True
+            or (isinstance(top_origin, str) and top_origin.strip().lower() == "blind_zh")
+        )
+        top_bilingual_verified = payload.get("bilingual_verified") is True
         items = None
         for key in ("revisions", "patches", "findings"):
             if isinstance(payload.get(key), list):
@@ -1302,6 +1310,7 @@ def parse_patch_file(patch_path: Path, manifest: Row) -> tuple[list[Row], dict[s
     seen_uids: set[str] = set()
     resolved_items: list[Row] = []
     explicit_new_by_uid: dict[str, str] = {}
+    unverified_blind: list[str] = []
 
     for idx, item in enumerate(items, 1):
         if not isinstance(item, dict):
@@ -1310,6 +1319,19 @@ def parse_patch_file(patch_path: Path, manifest: Row) -> tuple[list[Row], dict[s
         if uid in seen_uids:
             raise ScriptGuardError(f"补丁中存在重复条目（uid={uid}），已拒绝回写。")
         seen_uids.add(uid)
+
+        item_origin = item.get("origin")
+        is_blind = (
+            top_is_blind
+            or item.get("blind_zh") is True
+            or (isinstance(item_origin, str) and item_origin.strip().lower() == "blind_zh")
+        )
+        is_verified = (
+            item.get("bilingual_verified") is True
+            or (top_bilingual_verified and item.get("bilingual_verified") is not False)
+        )
+        if is_blind and not is_verified:
+            unverified_blind.append(uid)
 
         if "new" not in item or not isinstance(item["new"], str):
             raise ScriptGuardError(f"补丁第 {idx} 项（uid={uid}）缺少字符串字段 `new`。")
@@ -1351,6 +1373,14 @@ def parse_patch_file(patch_path: Path, manifest: Row) -> tuple[list[Row], dict[s
                 "meta": meta,
                 "reason": reason,
             })
+
+    if unverified_blind:
+        raise ScriptGuardError(
+            f"检测到 {len(unverified_blind)} 条未完成双语核真的纯中文盲读补丁条目"
+            f"（{', '.join(unverified_blind[:10])}），已拒绝落盘（fail-closed）。"
+            f"请先运行 `render_script.py enrich-patch` 结合原文完成双语核真（二道英译另传 --extra-lang），"
+            f"确认后在顶层或逐条显式标记 `\"bilingual_verified\": true` 再回写。"
+        )
 
     return resolved_items, explicit_new_by_uid
 
@@ -2265,7 +2295,10 @@ def cmd_apply(args: argparse.Namespace) -> int:
 # 子命令实现：enrich-patch（补丁双语核真富化）
 # ---------------------------------------------------------------------------
 
-def _load_patch_raw_items(patch_path: Path) -> list[Row]:
+PATCH_PROVENANCE_FIELDS = ("origin", "blind_zh", "bilingual_verified")
+
+
+def _load_patch_raw_with_meta(patch_path: Path) -> tuple[list[Row], Row]:
     raw_text = patch_path.read_text(encoding="utf-8-sig")
     cleaned = _strip_json_code_fence(raw_text)
     try:
@@ -2273,9 +2306,13 @@ def _load_patch_raw_items(patch_path: Path) -> list[Row]:
     except json.JSONDecodeError as exc:
         raise ValueError(f"补丁 JSON 解析失败（{patch_path}）：{exc}") from exc
 
+    source_meta: Row = {}
     if isinstance(payload, list):
         items = payload
     elif isinstance(payload, dict):
+        for meta_key in PATCH_PROVENANCE_FIELDS:
+            if meta_key in payload:
+                source_meta[meta_key] = payload[meta_key]
         items = None
         for key in ("revisions", "patches", "findings", "items"):
             if isinstance(payload.get(key), list):
@@ -2293,7 +2330,12 @@ def _load_patch_raw_items(patch_path: Path) -> list[Row]:
         if not isinstance(item, dict):
             raise ValueError(f"补丁第 {idx} 项必须为 JSON 对象：{patch_path}")
         out.append(item)
-    return out
+    return out, source_meta
+
+
+def _load_patch_raw_items(patch_path: Path) -> list[Row]:
+    items, _ = _load_patch_raw_with_meta(patch_path)
+    return items
 
 
 def _parse_extra_lang_specs(specs: list[str] | None) -> list[tuple[str, Path]]:
@@ -2385,6 +2427,7 @@ def enrich_patch_items(
     input_entries: list[Row] | None = None,
     extra_lang_maps: list[tuple[str, tuple[dict[str, str], dict[str, str]]]] | None = None,
     context_window: int = 2,
+    source_meta: Row | None = None,
 ) -> dict[str, Any]:
     """合并补丁与 manifest/语料上下文及额外语种原稿，返回结构化核真包 JSON 对象。"""
     manifest_entries: dict[str, Row] = dict((manifest or {}).get("entries") or {})
@@ -2534,7 +2577,7 @@ def enrich_patch_items(
             ctx_before = [_context_row_summary(r) for r in seq[start:pos]]
             ctx_after = [_context_row_summary(r) for r in seq[pos + 1 : end]]
 
-        enriched_items.append({
+        enriched_entry: Row = {
             "uid": uid,
             "file": file_name,
             "key": key_name,
@@ -2548,28 +2591,49 @@ def enrich_patch_items(
             "context_before": ctx_before,
             "context_after": ctx_after,
             "warnings": warnings,
-        })
+        }
+        for meta_key in PATCH_PROVENANCE_FIELDS:
+            if meta_key in item:
+                enriched_entry[meta_key] = item[meta_key]
+        enriched_items.append(enriched_entry)
 
-    return {
+    result: dict[str, Any] = {
         "schema_version": 1,
         "patch_count": len(enriched_items),
         "extra_langs": extra_langs,
-        "items": enriched_items,
     }
+    if source_meta:
+        for meta_key in PATCH_PROVENANCE_FIELDS:
+            if meta_key in source_meta:
+                result[meta_key] = source_meta[meta_key]
+    result["items"] = enriched_items
+    return result
+
+
+def _is_blind_zh_source(obj: Row) -> bool:
+    origin = obj.get("origin")
+    return obj.get("blind_zh") is True or (isinstance(origin, str) and origin.strip().lower() == "blind_zh")
 
 
 def render_enriched_patch_markdown(payload: dict[str, Any]) -> str:
     items = payload.get("items") or []
     extra_langs = payload.get("extra_langs") or []
     warn_total = sum(len(it.get("warnings") or []) for it in items)
+    top_blind = _is_blind_zh_source(payload)
+    any_blind = top_blind or any(_is_blind_zh_source(it) for it in items)
     lines: list[str] = [
         "# 补丁双语核真包",
         "",
         f"- 补丁条数：{len(items)}",
         f"- 附加原生语种：{', '.join(extra_langs) if extra_langs else '无'}",
         f"- 风险提示总数：{warn_total}",
-        "",
     ]
+    if any_blind:
+        lines.append(
+            "- 来源溯源：含纯中文盲读候选（`blind_zh`）；完成双语/原语核真裁决后，"
+            "须在最终补丁显式标注 `\"bilingual_verified\": true` 再执行 `render_script.py apply --patch`"
+        )
+    lines.append("")
     if not items:
         lines.append("本次补丁为空，无待核真条目。")
         return "\n".join(lines) + "\n"
@@ -2625,7 +2689,7 @@ def cmd_enrich_patch(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        patch_items = _load_patch_raw_items(args.patch)
+        patch_items, source_meta = _load_patch_raw_with_meta(args.patch)
         manifest: Row | None = None
         if args.manifest is not None:
             manifest = packs.load_json(args.manifest)
@@ -2653,6 +2717,7 @@ def cmd_enrich_patch(args: argparse.Namespace) -> int:
         input_entries=input_entries,
         extra_lang_maps=extra_lang_maps,
         context_window=args.context_window,
+        source_meta=source_meta,
     )
     _write_json_atomic(args.out, enriched)
     if args.render_md is not None:
@@ -2667,7 +2732,18 @@ def cmd_enrich_patch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="纯中文剧本导出（clean/legacy）、补丁核真富化（enrich-patch）与旧值断言回写（script/patch）工具。")
     sub = parser.add_subparsers(dest="command", required=True)
 

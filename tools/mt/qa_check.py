@@ -24,6 +24,8 @@
   - W_DASH_HALF          中文正文使用半截破折号或汉字紧邻双连字符
   - W_ASCII_PUNCT_IN_ZH  汉字紧邻半角逗号、叹号或问号
   - W_CJK_EXTRA_SPACE    两个汉字之间的半角空格（--ignore-cjk-space 可关闭）
+  - W_INVISIBLE_CHAR     译文含零宽/隐形控制字符（如 \\u200b/\\u200c/\\u200d/\\ufeff 等）
+  - E_BYTE_LIMIT_EXCEEDED 启用 --context-byte-limit 时，译文编码长度超过 context 声明的字节上限
   - W_TERM_MISSING       A 档硬术语命中原文但译文未出现任一候选译名
   - W_TERM_COUNT_LOW     A 档硬术语在同一条原文中出现 ≥2 次，但译文主译出现次数少于原文（抓同条一对一错）
   - W_TERM_SLASH_FMT     原文以 `/term/` 斜杠形式出现 N 次且术语主译带斜杠，但译文带斜杠译名不足 N 次
@@ -32,6 +34,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import datetime
 import hashlib
 import html
@@ -63,6 +66,57 @@ LETTER_LATIN_CYR_RE = re.compile(r"[A-Za-z\u0400-\u04FF]")
 CR_LF_RUN_RE = re.compile(r"\r+\n")
 BRACKET_CLOSE_TAG_RE = re.compile(r"^\[/([A-Za-z][A-Za-z0-9_-]*)\]$")
 BRACKET_OPEN_TAG_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_-]*)(?:[^\]\r\n]*)\]$")
+DEFAULT_PROTECT_BRACKET_RE = re.compile(r"^\[[A-Za-z][A-Za-z0-9_-]{0,11}:(?=\S)[^\]\r\n]*\]$")
+INVISIBLE_CHAR_RE = re.compile(r"[\u200b\u200c\u200d\u200e\u200f\u2060\ufeff]")
+CONTEXT_UTF16_RE = re.compile(r"utf-?16(?:\s*le)?", re.IGNORECASE)
+CONTEXT_UTF8_RE = re.compile(r"utf-?8", re.IGNORECASE)
+CONTEXT_BYTE_LIMIT_RES: tuple[re.Pattern[str], ...] = (
+    # 1) 前置上限词 + 字节/bytes（如：最大字节数: 146、限制字节数：146、UTF-8 最大字节数: 146、max_bytes=146、max_bytes <= 146）
+    re.compile(
+        r"(?:utf-?(?:8|16(?:\s*le)?)\s*)?(?:最大|上限|限制|不超过|最多|(?<![A-Za-z_])max(?:imum)?)[_\s-]*"
+        r"(?:字节数?|bytes?)(?:[_\s-]*(?:长度|上限|限制|length|limit))?(?![A-Za-z_])\s*(?:<=|[:：=≤])?\s*(?<![A-Za-z0-9_])(\d{1,6})(?!\d)",
+        re.IGNORECASE,
+    ),
+    # 2) 字节/bytes + 上限/限制/limit/max（如：字节数上限: 146、字节上限 <= 10、UTF-16LE byte limit: 8）
+    re.compile(
+        r"(?:utf-?(?:8|16(?:\s*le)?)\s*)?(?:字节数?|(?<![A-Za-z_])bytes?)[_\s-]*"
+        r"(?:上限|限制|最大(?:长度)?|(?<![A-Za-z_])(?:limit|max(?:imum)?))(?![A-Za-z_])\s*(?:<=|[:：=≤])?\s*(?<![A-Za-z0-9_])(\d{1,6})(?!\d)",
+        re.IGNORECASE,
+    ),
+    # 3) 上限词 + 数字 + [编码] + 字节/bytes（如：最大 146 UTF-8 字节、上限 8 字节）
+    re.compile(
+        r"(?:最大|上限|限制|不超过|最多|(?<![A-Za-z_])(?:max(?:imum)?|byte[_\s-]*limit|limit)(?![A-Za-z_]))"
+        r"\s*(?:<=|[:：=≤])?\s*(?<![A-Za-z0-9_])(\d{1,6})(?!\d)\s*(?:个?\s*)?(?:utf-?(?:8|16(?:\s*le)?)\s*)?(?:字节数?|bytes?)(?![A-Za-z_])",
+        re.IGNORECASE,
+    ),
+    # 4) 编码 + [字节] + 上限/限制/limit/max + 数字（如：UTF-16LE上限: 8、UTF-16LE limit <= 8）
+    re.compile(
+        r"(?<![A-Za-z_])utf-?(?:8|16(?:\s*le)?)\s*(?:字节数?|bytes?)?\s*"
+        r"(?:上限|限制|(?<![A-Za-z_])(?:limit|max(?:imum)?))(?![A-Za-z_])\s*(?:<=|[:：=≤])?\s*(?<![A-Za-z0-9_])(\d{1,6})(?!\d)",
+        re.IGNORECASE,
+    ),
+    # 5) 数字 + [编码] + 字节/bytes + 以内/上限/限制/max/limit（如：146 字节以内、8 bytes max）
+    re.compile(
+        r"(?<![A-Za-z0-9_])(\d{1,6})(?!\d)\s*(?:个?\s*)?(?:utf-?(?:8|16(?:\s*le)?)\s*)?(?:字节数?|bytes?)\s*"
+        r"(?:以内|上限|限制|(?<![A-Za-z_])(?:max(?:imum)?|limit)(?![A-Za-z_]))",
+        re.IGNORECASE,
+    ),
+    # 6) 显式不等号上限（<= / ≤）
+    re.compile(
+        r"(?:(?:utf-?(?:8|16(?:\s*le)?)\s*)?(?:字节数?|(?<![A-Za-z_])bytes?)|(?<![A-Za-z_])utf-?(?:8|16(?:\s*le)?))"
+        r"\s*(?:<=|≤)\s*(?<![A-Za-z0-9_])(\d{1,6})(?!\d)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:<=|≤)\s*(?<![A-Za-z0-9_])(\d{1,6})(?!\d)\s*(?:个?\s*)?(?:utf-?(?:8|16(?:\s*le)?)\s*)?(?:字节数?|bytes?)(?![A-Za-z_])",
+        re.IGNORECASE,
+    ),
+)
+RICH_TAG_TOKEN_RE = re.compile(
+    r"<<[^>\r\n]{1,120}>>"
+    r"|<(?P<rclose>/)?(?P<rname>[A-Za-z][A-Za-z0-9_-]*)(?P<rrest>(?:(?=[=\s/])[^>\r\n]{0,80})?)>"
+    r"|&lt;(?P<xclose>/)?(?P<xname>[A-Za-z][A-Za-z0-9_-]*)(?P<xrest>(?:(?=[=\s/])(?:(?!(?:&lt;|&gt;))[^\r\n]){0,80})?)&gt;"
+)
 ZERO_CJK_CAMEL_RE = re.compile(r"[a-z][A-Z]")
 ZERO_CJK_PATH_SLASH_RE = re.compile(r"[A-Za-z0-9_]/[A-Za-z0-9_]")
 ZERO_CJK_FILE_EXT_RE = re.compile(r"[A-Za-z0-9_-]\.[A-Za-z][A-Za-z0-9]{0,7}$")
@@ -157,8 +211,23 @@ CODE_FENCE_RE = re.compile(r"```([A-Za-z0-9_-]*)\s*([\s\S]*?)```")
 
 
 AUDIT_CATEGORIES = ("mistranslation", "omission", "term", "tone", "punctuation", "format", "truncation")
-AUDIT_SECTIONS = {"must_fix": "必改项", "polish": "可选润色"}
+AUDIT_SECTIONS = {"must_fix": "必改项", "consistency": "术语与前后一致", "polish": "可选润色"}
 AUDIT_FINDING_FIELDS = ("uid", "severity", "category", "issue", "suggestion")
+AUDIT_CSV_HEADERS = ("级别", "文件", "UID", "Key", "包号", "分类", "原文", "现译", "建议改法", "理由", "硬门禁提醒")
+PENDING_SUGGESTION_LABEL = "待人裁（未提供替换译文）"
+AUDIT_HARD_ANOMALIES = frozenset({
+    "noop_suggestion",
+    "mark_mismatch",
+    "newline_diff",
+    "byte_limit_exceeded",
+    "invisible_char",
+})
+AUDIT_SEVERITY_ORDER = {"must_fix": 0, "consistency": 1, "polish": 2}
+PATCH_SEVERITY_SETS: dict[str, frozenset[str]] = {
+    "all": frozenset(AUDIT_SECTIONS),
+    "must_fix": frozenset({"must_fix"}),
+    "must_fix_and_consistency": frozenset({"must_fix", "consistency"}),
+}
 ZH_QUOTE_RE = re.compile(r'[“”「」『』"]')
 
 
@@ -218,8 +287,17 @@ def parse_audit_response(raw: str) -> Any:
     return _load_json_payload(raw, "二审回复为空")
 
 
-def validate_audit_pack(pack: dict[str, Any], obj: Any) -> list[dict[str, str]]:
-    """二审只回报问题，不要求每个 uid 都有 finding。"""
+def validate_audit_pack(
+    pack: dict[str, Any],
+    obj: Any,
+    *,
+    check_suggestions: bool = False,
+    ignore_bracket_labels: bool = False,
+    protect_bracket_re: re.Pattern[str] | None = DEFAULT_PROTECT_BRACKET_RE,
+    allow_extra_paired_tags: frozenset[str] = frozenset(),
+    context_byte_limit: str = "off",
+) -> list[dict[str, str]]:
+    """二审只回报问题，不要求每个 uid 都有 finding；可选拦截空改、标记破坏、零宽字符与字节超限。"""
     if (not isinstance(obj, dict) or type(obj.get("checked_count")) is not int
             or not isinstance(obj.get("findings"), list)):
         return [{"code": "E_AUDIT_SCHEMA", "uid": "*", "detail": "须返回含整数 checked_count 和数组 findings 的对象"}]
@@ -230,7 +308,8 @@ def validate_audit_pack(pack: dict[str, Any], obj: Any) -> list[dict[str, str]]:
     count = len(pack["items"])
     if obj["checked_count"] != count:
         errors.append({"code": "E_AUDIT_COUNT", "uid": "*", "detail": f"请检查全部 {count} 条，checked_count 应为 {count}"})
-    expected = {str(item["uid"]) for item in pack["items"]}
+    items_by_uid = {str(item["uid"]): item for item in pack["items"]}
+    expected = set(items_by_uid)
     for i, finding in enumerate(obj["findings"]):
         if not isinstance(finding, dict):
             errors.append({"code": "E_AUDIT_FIELD", "uid": "*", "detail": f"findings[{i}] 必须是对象"})
@@ -245,21 +324,160 @@ def validate_audit_pack(pack: dict[str, Any], obj: Any) -> list[dict[str, str]]:
                 or not isinstance(finding.get("suggestion"), str)):
             errors.append({"code": "E_AUDIT_FIELD", "uid": uid,
                            "detail": f"findings[{i}] 须使用规定的 severity 和 category，填写非空 issue 与字符串 suggestion"})
+            continue
+        if check_suggestions and finding["suggestion"].strip():
+            item = items_by_uid[uid]
+            anoms = _compute_audit_suggestion_anomalies(
+                str(item.get("original") or ""),
+                str(item.get("existing_translation") or ""),
+                finding["suggestion"],
+                context=str(item.get("context") or ""),
+                ignore_bracket_labels=ignore_bracket_labels,
+                protect_bracket_re=protect_bracket_re,
+                allow_extra_paired_tags=allow_extra_paired_tags,
+                context_byte_limit=context_byte_limit,
+            )
+            if "noop_suggestion" in anoms:
+                errors.append({"code": "E_AUDIT_NOOP", "uid": uid,
+                               "detail": f"findings[{i}] 的 suggestion 与现译完全相同（空改敷衍）；无须改动请删除该条，拿不准请将 suggestion 留空"})
+            if "mark_mismatch" in anoms:
+                errors.append({"code": "E_AUDIT_MARK_MISMATCH", "uid": uid,
+                               "detail": f"findings[{i}] 的 suggestion 破坏了原文占位符或标签计数，请保留全部标记"})
+            if "invisible_char" in anoms:
+                errors.append({"code": "E_AUDIT_INVISIBLE_CHAR", "uid": uid,
+                               "detail": f"findings[{i}] 的 suggestion 含零宽或隐形控制字符，请清理后重新输出"})
+            if "byte_limit_exceeded" in anoms:
+                errors.append({"code": "E_AUDIT_BYTE_LIMIT", "uid": uid,
+                               "detail": f"findings[{i}] 的 suggestion 超出 context 声明的字节上限，请精简译文长度"})
     return errors
 
 
-def _audit_entry(pid: str, item: dict[str, Any], finding: dict[str, str]) -> str:
-    # 缩进代码块保留原始换行与游戏标签，避免将模型回复当作 Markdown 渲染。
-    fields = (("文件", item.get("file", "")), ("uid", finding["uid"]), ("key", item.get("key", "")),
-              ("原文", item.get("original", "")), ("现译", item.get("existing_translation", "")),
-              ("问题", finding["issue"]), ("建议", finding["suggestion"] or "待人裁（未提供替换译文）"))
-    body = "\n".join(f"{label}：{value}" for label, value in fields)
-    return f"### {pid} · {finding['category']}\n\n" + "\n".join("    " + line for line in body.splitlines())
+def _md_cell(text: str, *, escape_pipe: bool = True) -> str:
+    """转义 Markdown 表格单元格中的管道符、尖括号与换行，保留字面标记且不破表。"""
+    s = (text or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    if escape_pipe:
+        s = s.replace("|", "\\|")
+    return s.replace("\r\n", "<br>").replace("\n", "<br>").replace("\r", "<br>")
+
+
+def _md_table_inline(text: str) -> str:
+    """保留行内 Markdown 样式（如反引号、链接），同时转义表格中的管道符与换行避免破表。"""
+    return (text or "").replace("|", "\\|").replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
+
+
+def _is_long_audit_entry(orig: str, old_zh: str, new_zh: str) -> bool:
+    return (
+        len(orig) > 120
+        or len(old_zh) > 100
+        or len(new_zh) > 120
+        or orig.count("\n") > 3
+        or old_zh.count("\n") > 3
+        or new_zh.count("\n") > 3
+    )
+
+
+def _pz_string_url(pz_project_id: int, uid: str) -> str:
+    return f"https://paratranz.cn/projects/{pz_project_id}/strings?id={uid}"
+
+
+def _format_audit_loc(rec: dict[str, Any], pz_project_id: int | None = None, *, include_link: bool = True) -> str:
+    if pz_project_id is not None:
+        parts: list[str] = []
+        if rec["key"]:
+            parts.append(f"`{rec['key']}`")
+        if rec["file"]:
+            parts.append(f"`{rec['file']}`")
+        parts.append(f"`{rec['uid']}`")
+        if include_link and rec["uid"]:
+            parts.append(f"[PZ直达]({_pz_string_url(pz_project_id, rec['uid'])})")
+        return " · ".join(parts) + f" ({rec['pack_id']} · {rec['category']})"
+    parts = [f"`{rec['uid']}`"]
+    if rec["file"]:
+        parts.append(f"`{rec['file']}`")
+    if rec["key"]:
+        parts.append(f"`{rec['key']}`")
+    return " · ".join(parts) + f" ({rec['pack_id']} · {rec['category']})"
+
+
+def _format_audit_suggestion(raw_suggestion: str) -> str:
+    return raw_suggestion if (raw_suggestion or "").strip() else PENDING_SUGGESTION_LABEL
+
+
+def _render_audit_section_lines(records: list[dict[str, Any]], pz_project_id: int | None = None) -> list[str]:
+    if not records:
+        return ["无。"]
+    short_rows = [
+        r for r in records
+        if not _is_long_audit_entry(r["original"], r["existing_translation"], r["suggestion"] if r["suggestion"].strip() else "")
+    ]
+    long_rows = [
+        r for r in records
+        if _is_long_audit_entry(r["original"], r["existing_translation"], r["suggestion"] if r["suggestion"].strip() else "")
+    ]
+    out: list[str] = []
+    if short_rows:
+        table = [
+            "| 定位 | 原文 | 现译 | 建议改法 | 理由 |",
+            "|---|---|---|---|---|",
+        ]
+        for r in short_rows:
+            sug = _format_audit_suggestion(r["suggestion"])
+            hard = r.get("hard_anomalies") or []
+            sug_cell = f"**[硬门禁：{', '.join(hard)}]** {_md_cell(sug)}" if hard else _md_cell(sug)
+            table.append(
+                f"| {_md_table_inline(_format_audit_loc(r, pz_project_id))} | {_md_cell(r['original'])} | {_md_cell(r['existing_translation'])} "
+                f"| {sug_cell} | {_md_cell(r['issue'])} |"
+            )
+        out.append("\n".join(table))
+    for r in long_rows:
+        sug = _format_audit_suggestion(r["suggestion"])
+        hard = r.get("hard_anomalies") or []
+        issue_flat = " ".join(r["issue"].split())
+        preview = issue_flat if len(issue_flat) <= 48 else issue_flat[:48] + "…"
+        loc = _format_audit_loc(r, pz_project_id, include_link=False).replace("`", "")
+        if hard:
+            preview = f"[硬门禁：{','.join(hard)}] {preview}"
+        detail_lines = [f"<details><summary>{_md_cell(loc, escape_pipe=False)}｜{_md_cell(preview, escape_pipe=False)}</summary>\n"]
+        if pz_project_id is not None and r["uid"]:
+            detail_lines.append(f"- **直达**：[PZ直达]({_pz_string_url(pz_project_id, r['uid'])})")
+        if hard:
+            detail_lines.append(f"- **硬门禁提醒**：`{', '.join(hard)}`")
+        detail_lines.extend([
+            f"- **原文**：{_md_cell(r['original'], escape_pipe=False)}",
+            f"- **现译**：{_md_cell(r['existing_translation'], escape_pipe=False)}",
+            f"- **建议**：{_md_cell(sug, escape_pipe=False)}",
+            f"- **理由**：{_md_cell(r['issue'], escape_pipe=False)}\n",
+            "</details>",
+        ])
+        out.append("\n".join(detail_lines))
+    return out
+
+
+def _safe_card_stem(filename: str, used: set[str]) -> str:
+    base = re.sub(r'[<>:"/\\|?*\s]+', "_", (filename or "unknown_file").strip()).strip("._") or "unknown_file"
+    candidate = base
+    idx = 2
+    while candidate.lower() in used:
+        candidate = f"{base}_{idx}"
+        idx += 1
+    used.add(candidate.lower())
+    return candidate
 
 
 def audit_status(summary: dict[str, Any]) -> str:
-    status = (f"二审格式通过 {summary['passed_packs']}/{summary['total_packs']} 包，共审 {summary['checked_count']} 条。"
-              f"必改 {summary['must_fix']} 项，可选润色 {summary['polish']} 项。建议未自动应用。")
+    cons_part = f"术语与前后一致 {summary['consistency']} 项，" if summary.get("consistency", 0) > 0 else ""
+    status = (
+        f"二审格式通过 {summary['passed_packs']}/{summary['total_packs']} 包，共审 {summary['checked_count']} 条。"
+        f"必改 {summary['must_fix']} 项，{cons_part}可选润色 {summary['polish']} 项。建议未自动应用。"
+    )
+    if summary.get("suggestion_hard_anomaly_count", 0) > 0:
+        by_code = summary.get("suggestion_hard_anomaly_by_code") or {}
+        code_desc = "、".join(f"`{k}`×{v}" for k, v in sorted(by_code.items()))
+        suffix = f"（{code_desc}）" if code_desc else ""
+        status += (
+            f"\n\n> **硬门禁告警**：检测到 {summary['suggestion_hard_anomaly_count']} 条审校建议命中硬异常"
+            f"{suffix}，请先人工核查或返修后再采纳（可加 `--strict-audit-suggestions` 退出码 2 阻断）。"
+        )
     if summary.get("pending_adjudication", 0) > 0:
         status += (
             f"\n\n> 存在 {summary['pending_adjudication']} 项待人裁建议（未提供替换译文，"
@@ -270,9 +488,21 @@ def audit_status(summary: dict[str, Any]) -> str:
     return status
 
 
-def _compute_audit_suggestion_anomalies(orig: str, old_zh: str, new_zh: str) -> list[str]:
-    """为导出二审候选补丁标注高风险改动信号，便于大批量审校分级复核。"""
+def _compute_audit_suggestion_anomalies(
+    orig: str,
+    old_zh: str,
+    new_zh: str,
+    *,
+    context: str = "",
+    ignore_bracket_labels: bool = False,
+    protect_bracket_re: re.Pattern[str] | None = DEFAULT_PROTECT_BRACKET_RE,
+    allow_extra_paired_tags: frozenset[str] = frozenset(),
+    context_byte_limit: str = "off",
+) -> list[str]:
+    """为二审建议标注硬异常（noop/标记/换行/字节上限/零宽字符）与软风险信号。"""
     flags: list[str] = []
+    if new_zh == old_zh:
+        flags.append("noop_suggestion")
     old_s = old_zh.strip()
     new_s = new_zh.strip()
     if len(old_s) >= 20:
@@ -280,11 +510,41 @@ def _compute_audit_suggestion_anomalies(orig: str, old_zh: str, new_zh: str) -> 
             flags.append("shrink_ratio_low")
         elif len(new_s) > len(old_s) * 1.8:
             flags.append("expand_ratio_high")
-    if non_br_counter(scan_marks_counter(orig)) != non_br_counter(scan_marks_counter(new_zh)):
+    orig_marks = scan_marks_counter(orig)
+    new_marks = scan_marks_counter(new_zh)
+    orig_nb = non_br_counter(orig_marks)
+    new_nb = non_br_counter(new_marks)
+    if ignore_bracket_labels:
+        closing_tags = {
+            m.group(1).lower()
+            for tok in (*orig_nb.keys(), *new_nb.keys())
+            if (m := BRACKET_CLOSE_TAG_RE.match(tok)) is not None
+        }
+        orig_nb = filter_bracket_labels(orig_nb, closing_tags, protect_bracket_re=protect_bracket_re)
+        new_nb = filter_bracket_labels(new_nb, closing_tags, protect_bracket_re=protect_bracket_re)
+    if allow_extra_paired_tags:
+        orig_nb, new_nb = relax_extra_paired_tags(orig_nb, new_nb, orig, new_zh, allow_extra_paired_tags)
+    orig_raw_br = sum(n for tok, n in orig_marks.items() if tok.lower() in RAW_BR_TOKENS)
+    new_raw_br = sum(n for tok, n in new_marks.items() if tok.lower() in RAW_BR_TOKENS)
+    orig_xml_br = sum(n for tok, n in orig_marks.items() if tok.lower() in XML_BR_TOKENS)
+    new_xml_br = sum(n for tok, n in new_marks.items() if tok.lower() in XML_BR_TOKENS)
+    br_mixed = orig_raw_br != new_raw_br and orig_xml_br != new_xml_br
+    if orig_nb != new_nb or br_mixed:
         flags.append("mark_mismatch")
+    if INVISIBLE_CHAR_RE.search(new_zh):
+        flags.append("invisible_char")
+    if context_byte_limit != "off" and context:
+        byte_spec = parse_context_byte_limit(context, context_byte_limit)
+        if byte_spec is not None:
+            limit, enc = byte_spec
+            if encoded_byte_len(new_zh, enc) > limit:
+                flags.append("byte_limit_exceeded")
     orig_nl_min, orig_nl_max = newline_count_range(orig)
     new_nl_min, new_nl_max = newline_count_range(new_zh)
-    if max(orig_nl_min, new_nl_min) > min(orig_nl_max, new_nl_max):
+    if (
+        max(orig_nl_min, new_nl_min) > min(orig_nl_max, new_nl_max)
+        or (not br_mixed and (orig_raw_br != new_raw_br or orig_xml_br != new_xml_br))
+    ):
         flags.append("newline_diff")
     orig_nums = Counter(NUMBER_RE.findall(strip_marks_and_urls(orig)))
     old_nums = Counter(NUMBER_RE.findall(strip_marks_and_urls(old_zh)))
@@ -303,11 +563,23 @@ def aggregate_audit(
     *,
     export_patch: Path | None = None,
     patch_severity: str = "all",
+    split_by_file: bool = False,
+    export_csv: Path | None = None,
+    split_punctuation_csv: bool = False,
+    pz_project_id: int | None = None,
+    ignore_bracket_labels: bool = False,
+    protect_bracket_re: re.Pattern[str] | None = DEFAULT_PROTECT_BRACKET_RE,
+    allow_extra_paired_tags: frozenset[str] = frozenset(),
+    context_byte_limit: str = "off",
 ) -> dict[str, Any]:
     """网页端与 API 共用；缺失、未通过或协议不符的包不计入审条数。"""
-    sections: dict[str, list[str]] = {severity: [] for severity in AUDIT_SECTIONS}
+    allowed_patch_severities = PATCH_SEVERITY_SETS.get(patch_severity, frozenset({patch_severity}))
+    section_records: dict[str, list[dict[str, Any]]] = {severity: [] for severity in AUDIT_SECTIONS}
+    all_records: list[dict[str, Any]] = []
     by_category: Counter[str] = Counter()
     by_file: Counter[str] = Counter()
+    hard_anomaly_by_code: Counter[str] = Counter()
+    hard_anomaly_count = 0
     errors = []
     total = passed = checked = 0
     pending_total = pending_must_fix = 0
@@ -346,10 +618,46 @@ def aggregate_audit(
         items = {str(item["uid"]): item for item in pack["items"]}
         for finding in result["findings"]:
             item = items[finding["uid"]]
+            fname = str(item.get("file") or "")
             by_category[finding["category"]] += 1
-            by_file[str(item.get("file") or "")] += 1
-            sections[finding["severity"]].append(_audit_entry(pid, item, finding))
+            by_file[fname] += 1
             raw_sug = str(finding.get("suggestion") or "")
+            orig_text = str(item.get("original") or "")
+            old_text = str(item.get("existing_translation") or "")
+            anomalies: list[str] = []
+            hard_anomalies: list[str] = []
+            if raw_sug.strip():
+                anomalies = _compute_audit_suggestion_anomalies(
+                    orig_text,
+                    old_text,
+                    raw_sug,
+                    context=str(item.get("context") or ""),
+                    ignore_bracket_labels=ignore_bracket_labels,
+                    protect_bracket_re=protect_bracket_re,
+                    allow_extra_paired_tags=allow_extra_paired_tags,
+                    context_byte_limit=context_byte_limit,
+                )
+                hard_anomalies = [code for code in anomalies if code in AUDIT_HARD_ANOMALIES]
+                if hard_anomalies:
+                    hard_anomaly_count += 1
+                    for code in hard_anomalies:
+                        hard_anomaly_by_code[code] += 1
+            rec: dict[str, Any] = {
+                "severity": finding["severity"],
+                "file": fname,
+                "uid": finding["uid"],
+                "key": str(item.get("key") or ""),
+                "pack_id": pid,
+                "category": finding["category"],
+                "original": orig_text,
+                "existing_translation": old_text,
+                "suggestion": raw_sug,
+                "issue": finding["issue"],
+                "anomalies": anomalies,
+                "hard_anomalies": hard_anomalies,
+            }
+            section_records[finding["severity"]].append(rec)
+            all_records.append(rec)
             if not raw_sug.strip():
                 pending_total += 1
                 if finding["severity"] == "must_fix":
@@ -357,31 +665,29 @@ def aggregate_audit(
                 if export_patch is not None:
                     pending_items.append({
                         "uid": finding["uid"],
-                        "key": str(item.get("key") or ""),
-                        "file": str(item.get("file") or ""),
+                        "key": rec["key"],
+                        "file": fname,
                         "pack_id": pid,
                         "severity": finding["severity"],
                         "category": finding["category"],
-                        "original": str(item.get("original") or ""),
-                        "old": str(item.get("existing_translation") or ""),
+                        "original": rec["original"],
+                        "old": rec["existing_translation"],
                         "issue": finding["issue"],
                         "pending_reason": "empty_suggestion",
                     })
-            elif export_patch is not None and (patch_severity == "all" or finding["severity"] == patch_severity):
-                orig_s = str(item.get("original") or "")
-                old_s = str(item.get("existing_translation") or "")
+            elif export_patch is not None and finding["severity"] in allowed_patch_severities:
                 raw_candidates.append({
                     "uid": finding["uid"],
-                    "key": str(item.get("key") or ""),
-                    "file": str(item.get("file") or ""),
+                    "key": rec["key"],
+                    "file": fname,
                     "pack_id": pid,
                     "severity": finding["severity"],
                     "category": finding["category"],
-                    "original": orig_s,
-                    "old": old_s,
+                    "original": rec["original"],
+                    "old": rec["existing_translation"],
                     "new": raw_sug,
                     "reason": finding["issue"],
-                    "anomalies": _compute_audit_suggestion_anomalies(orig_s, old_s, raw_sug),
+                    "anomalies": anomalies,
                 })
 
     if not total:
@@ -389,8 +695,12 @@ def aggregate_audit(
     summary: dict[str, Any] = {
         "total_packs": total, "passed_packs": passed, "checked_count": checked,
         "spot_check": f"累计 {checked} 条" if checked >= 50 and not by_category else "、".join(large_empty),
-        "must_fix": len(sections["must_fix"]), "polish": len(sections["polish"]),
+        "must_fix": len(section_records["must_fix"]),
+        "consistency": len(section_records["consistency"]),
+        "polish": len(section_records["polish"]),
         "pending_adjudication": pending_total, "pending_must_fix": pending_must_fix,
+        "suggestion_hard_anomaly_count": hard_anomaly_count,
+        "suggestion_hard_anomaly_by_code": dict(sorted(hard_anomaly_by_code.items())),
         "by_category": dict(by_category), "by_file": dict(by_file), "errors": errors,
     }
     if export_patch is not None:
@@ -447,12 +757,118 @@ def aggregate_audit(
             "pending_count": len(pending_items),
             "pending_must_fix_count": pending_payload["pending_must_fix_count"],
         }
+    if export_csv is not None:
+        export_csv.parent.mkdir(parents=True, exist_ok=True)
+        sorted_recs = sorted(
+            all_records,
+            key=lambda r: (AUDIT_SEVERITY_ORDER.get(r["severity"], 9), r["file"], r["uid"], r["pack_id"]),
+        )
+        csv_headers = list(AUDIT_CSV_HEADERS)
+        if pz_project_id is not None:
+            csv_headers.append("PZ直达链接")
+
+        def _write_audit_csv(target_path: Path, rows_to_write: list[dict[str, Any]]) -> None:
+            with target_path.open("w", encoding="utf-8-sig", newline="") as fh:
+                writer = csv.writer(fh)
+                writer.writerow(csv_headers)
+                for r in rows_to_write:
+                    row_vals = [
+                        r["severity"], r["file"], r["uid"], r["key"], r["pack_id"], r["category"],
+                        r["original"], r["existing_translation"], _format_audit_suggestion(r["suggestion"]), r["issue"],
+                        ",".join(r["hard_anomalies"]),
+                    ]
+                    if pz_project_id is not None:
+                        row_vals.append(_pz_string_url(pz_project_id, r["uid"]) if r["uid"] else "")
+                    writer.writerow(row_vals)
+
+        if split_punctuation_csv:
+            main_recs = [r for r in sorted_recs if r["category"] != "punctuation"]
+            punct_recs = [r for r in sorted_recs if r["category"] == "punctuation"]
+            punct_csv = export_csv.with_name(f"{export_csv.stem}_punctuation.csv")
+            _write_audit_csv(export_csv, main_recs)
+            _write_audit_csv(punct_csv, punct_recs)
+            summary["exported_punctuation_csv"] = str(punct_csv)
+            summary["main_csv_count"] = len(main_recs)
+            summary["punctuation_csv_count"] = len(punct_recs)
+        else:
+            _write_audit_csv(export_csv, sorted_recs)
+        summary["exported_csv"] = str(export_csv)
+
     lines = ["# 独立二审报告", audit_status(summary)]
     if errors:
         lines.append("> 未通过的包不计入下列结果，详见 audit_summary.json 的 errors。")
-    for severity, title in AUDIT_SECTIONS.items():
-        lines.append(f"## {title}（{severity}） · {summary[severity]} 条")
-        lines.extend(sections[severity] or ["无。"])
+
+    if split_by_file:
+        cards_dir = audit_dir / "cards"
+        cards_dir.mkdir(parents=True, exist_ok=True)
+        grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for r in all_records:
+            grouped[r["file"] or "unknown_file"].append(r)
+        used_names: set[str] = set()
+        planned_cards: list[tuple[str, list[dict[str, Any]], Counter[str], Counter[str], int, str, Path, str]] = []
+        for fname in sorted(grouped):
+            frecs = grouped[fname]
+            counts = Counter(r["severity"] for r in frecs)
+            card_hard_counts: Counter[str] = Counter()
+            card_hard_rows = 0
+            for r in frecs:
+                if r["hard_anomalies"]:
+                    card_hard_rows += 1
+                    for code in r["hard_anomalies"]:
+                        card_hard_counts[code] += 1
+            stem = _safe_card_stem(fname, used_names)
+            card_path = cards_dir / f"{stem}.md"
+            rel_card = f"cards/{stem}.md"
+            planned_cards.append((fname, frecs, counts, card_hard_counts, card_hard_rows, stem, card_path, rel_card))
+        planned_names = {card_path.name.lower() for _, _, _, _, _, _, card_path, _ in planned_cards}
+        for stale in cards_dir.glob("*.md"):
+            if stale.is_file() and stale.name.lower() not in planned_names:
+                stale.unlink()
+        split_meta: list[dict[str, Any]] = []
+        index_table = ["| 文件 | 必改 | 一致 | 润色 | 硬异常 | 合计 | 卡片 |", "|---|---:|---:|---:|---:|---:|---|"]
+        for fname, frecs, counts, card_hard_counts, card_hard_rows, stem, card_path, rel_card in planned_cards:
+            card_lines = [
+                f"# {fname}",
+                f"必改 {counts['must_fix']} · 一致 {counts['consistency']} · 润色 {counts['polish']}",
+            ]
+            if card_hard_rows > 0:
+                code_desc = "、".join(f"`{k}`×{v}" for k, v in sorted(card_hard_counts.items()))
+                card_lines.append(
+                    f"> **硬门禁告警**：本文件含 {card_hard_rows} 条命中硬异常的审校建议（{code_desc}），请勿直接照抄落盘。"
+                )
+            for severity, title in AUDIT_SECTIONS.items():
+                sev_recs = [r for r in frecs if r["severity"] == severity]
+                if not sev_recs:
+                    continue
+                card_lines.append(f"## {title}（{severity}） · {len(sev_recs)} 条")
+                card_lines.extend(_render_audit_section_lines(sev_recs, pz_project_id=pz_project_id))
+            card_path.write_text("\n\n".join(card_lines) + "\n", encoding="utf-8")
+            index_table.append(
+                f"| `{_md_table_inline(fname)}` | {counts['must_fix']} | {counts['consistency']} | {counts['polish']} | {card_hard_rows} | {len(frecs)} | [{stem}.md]({rel_card}) |"
+            )
+            split_meta.append({
+                "file": fname,
+                "card": rel_card,
+                "must_fix": counts["must_fix"],
+                "consistency": counts["consistency"],
+                "polish": counts["polish"],
+                "hard_anomalies": card_hard_rows,
+                "total": len(frecs),
+            })
+        summary["split_files"] = split_meta
+        if split_meta:
+            lines.append("## 分文件审阅卡片")
+            lines.append("\n".join(index_table))
+        else:
+            lines.append("无发现条目，未生成分文件卡片。")
+    else:
+        for severity, title in AUDIT_SECTIONS.items():
+            # 无 consistency 条目时省略该段，保持传统两档报告极简且向下兼容
+            if severity == "consistency" and not section_records[severity]:
+                continue
+            lines.append(f"## {title}（{severity}） · {summary[severity]} 条")
+            lines.extend(_render_audit_section_lines(section_records[severity], pz_project_id=pz_project_id))
+
     (audit_dir / "audit_summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     (audit_dir / "audit_report.md").write_text("\n\n".join(lines) + "\n", encoding="utf-8")
     return summary
@@ -489,8 +905,12 @@ def non_br_counter(cnt: Counter[str]) -> Counter[str]:
     return Counter({tok: n for tok, n in cnt.items() if tok.lower() not in BR_TOKENS})
 
 
-def filter_bracket_labels(cnt: Counter[str], closing_tags: set[str]) -> Counter[str]:
-    """过滤非 BBCode 的可译方括号文本标签（无对应闭合 [/...] 且不含 '='）。"""
+def filter_bracket_labels(
+    cnt: Counter[str],
+    closing_tags: set[str],
+    protect_bracket_re: re.Pattern[str] | None = DEFAULT_PROTECT_BRACKET_RE,
+) -> Counter[str]:
+    """过滤非 BBCode 的可译方括号文本标签（无对应闭合 [/...]、不含 '=' 且未命中变量保护正则）。"""
     out: Counter[str] = Counter()
     for tok, n in cnt.items():
         if (
@@ -500,11 +920,156 @@ def filter_bracket_labels(cnt: Counter[str], closing_tags: set[str]) -> Counter[
             and not tok.endswith("/]")
             and "=" not in tok
         ):
+            if protect_bracket_re is not None and protect_bracket_re.search(tok):
+                out[tok] = n
+                continue
             m = BRACKET_OPEN_TAG_RE.match(tok)
             if m and m.group(1).lower() not in closing_tags:
                 continue
         out[tok] = n
     return out
+
+
+def _tag_min_depth(text: str, open_re: re.Pattern[str], close_re: re.Pattern[str]) -> int:
+    events: list[tuple[int, int]] = []
+    for m in open_re.finditer(text or ""):
+        events.append((m.start(), 1))
+    for m in close_re.finditer(text or ""):
+        events.append((m.start(), -1))
+    events.sort()
+    depth = min_depth = 0
+    for _, delta in events:
+        depth += delta
+        if depth < min_depth:
+            min_depth = depth
+    return min_depth
+
+
+def _iter_rich_tag_events(text: str) -> list[tuple[bool, tuple[str, str]]]:
+    """提取文本中非自闭合的尖括号富文本标签事件：(is_close, ('raw'|'xml', tag_lower))。"""
+    events: list[tuple[bool, tuple[str, str]]] = []
+    for m in RICH_TAG_TOKEN_RE.finditer(text or ""):
+        rname = m.group("rname")
+        if rname is not None:
+            rrest = m.group("rrest") or ""
+            if not m.group("rclose") and rrest.rstrip().endswith("/"):
+                continue
+            events.append((bool(m.group("rclose")), ("raw", rname.lower())))
+            continue
+        xname = m.group("xname")
+        if xname is not None:
+            xrest = m.group("xrest") or ""
+            if not m.group("xclose") and xrest.rstrip().endswith("/"):
+                continue
+            events.append((bool(m.group("xclose")), ("xml", xname.lower())))
+    return events
+
+
+def _rich_tag_nesting_stats(text: str, paired_tags: set[tuple[str, str]]) -> tuple[int, int]:
+    """跨标签栈嵌套校验，返回 (交叉/错配闭合次数, 末尾未闭合标签数)。"""
+    stack: list[tuple[str, str]] = []
+    violations = 0
+    for is_close, key in _iter_rich_tag_events(text):
+        if key not in paired_tags:
+            continue
+        if not is_close:
+            stack.append(key)
+        elif stack and stack[-1] == key:
+            stack.pop()
+        else:
+            violations += 1
+            for i in range(len(stack) - 1, -1, -1):
+                if stack[i] == key:
+                    del stack[i]
+                    break
+    return violations, len(stack)
+
+
+def relax_extra_paired_tags(
+    orig_nb: Counter[str],
+    zh_nb: Counter[str],
+    orig_text: str,
+    zh_text: str,
+    allowed_tags: frozenset[str],
+) -> tuple[Counter[str], Counter[str]]:
+    """允许译文在原文基础上新增严格成对且未破坏跨标签嵌套的指定标签（如社区约定的 <b>...</b>）。"""
+    if not allowed_tags:
+        return orig_nb, zh_nb
+    orig_out = Counter(orig_nb)
+    zh_out = Counter(zh_nb)
+    extra = zh_nb - orig_nb
+    missing = orig_nb - zh_nb
+    orig_events = _iter_rich_tag_events(orig_text)
+    zh_events = _iter_rich_tag_events(zh_text)
+    paired_tags: set[tuple[str, str]] = {
+        key for is_close, key in (*orig_events, *zh_events) if is_close
+    }
+    for tag in allowed_tags:
+        paired_tags.add(("raw", tag))
+        paired_tags.add(("xml", tag))
+    orig_viol, orig_unclosed = _rich_tag_nesting_stats(orig_text, paired_tags)
+    zh_viol, zh_unclosed = _rich_tag_nesting_stats(zh_text, paired_tags)
+    if zh_viol > orig_viol or zh_unclosed > orig_unclosed:
+        return orig_out, zh_out
+    for tag in sorted(allowed_tags):
+        esc_tag = re.escape(tag)
+        for open_pat, close_pat in (
+            (re.compile(rf"<{esc_tag}>", re.IGNORECASE), re.compile(rf"</{esc_tag}>", re.IGNORECASE)),
+            (re.compile(rf"&lt;{esc_tag}&gt;", re.IGNORECASE), re.compile(rf"&lt;/{esc_tag}&gt;", re.IGNORECASE)),
+        ):
+            if any(open_pat.fullmatch(tok) or close_pat.fullmatch(tok) for tok in missing):
+                continue
+            extra_opens = {tok: n for tok, n in extra.items() if open_pat.fullmatch(tok)}
+            extra_closes = {tok: n for tok, n in extra.items() if close_pat.fullmatch(tok)}
+            open_sum = sum(extra_opens.values())
+            close_sum = sum(extra_closes.values())
+            if open_sum > 0 and open_sum == close_sum:
+                if _tag_min_depth(zh_text, open_pat, close_pat) >= _tag_min_depth(orig_text, open_pat, close_pat):
+                    for tok, n in extra_opens.items():
+                        zh_out[tok] -= n
+                        if zh_out[tok] <= 0:
+                            del zh_out[tok]
+                    for tok, n in extra_closes.items():
+                        zh_out[tok] -= n
+                        if zh_out[tok] <= 0:
+                            del zh_out[tok]
+    return orig_out, zh_out
+
+
+def parse_context_byte_limit(context: str, mode: str = "auto") -> tuple[int, str] | None:
+    """从 context 文本解析字节上限与编码，返回 (limit, 'utf8'|'utf16le') 或 None。"""
+    if mode == "off" or not context:
+        return None
+    for rx in CONTEXT_BYTE_LIMIT_RES:
+        m = rx.search(context)
+        if not m:
+            continue
+        limit = int(m.group(1))
+        if limit <= 0:
+            continue
+        if mode in ("utf8", "utf16le"):
+            enc = mode
+        elif CONTEXT_UTF16_RE.search(m.group(0)):
+            enc = "utf16le"
+        elif CONTEXT_UTF8_RE.search(m.group(0)):
+            enc = "utf8"
+        elif CONTEXT_UTF16_RE.search(context):
+            enc = "utf16le"
+        else:
+            enc = "utf8"
+        return limit, enc
+    return None
+
+
+def encoded_byte_len(text: str, enc: str) -> int:
+    return len((text or "").encode("utf-16-le" if enc == "utf16le" else "utf-8"))
+
+
+def parse_tag_list(raw: str | None) -> frozenset[str]:
+    if not raw:
+        return frozenset()
+    tags = {tok.strip().lower().strip("<>") for tok in raw.split(",") if tok.strip()}
+    return frozenset(t for t in tags if re.fullmatch(r"[a-z][a-z0-9_-]*", t))
 
 
 def count_newlines(text: str) -> int:
@@ -786,6 +1351,9 @@ def check_pack(
     ignore_cjk_space: bool = False,
     no_zero_cjk_check: bool = False,
     ignore_bracket_labels: bool = False,
+    protect_bracket_re: re.Pattern[str] | None = DEFAULT_PROTECT_BRACKET_RE,
+    allow_extra_paired_tags: frozenset[str] = frozenset(),
+    context_byte_limit: str = "off",
 ) -> dict[str, Any]:
     items = pack.get("items") or []
     matched_terms = pack.get("matched_terms") or []
@@ -846,8 +1414,10 @@ def check_pack(
                 for tok in (*orig_nb.keys(), *zh_nb.keys())
                 if (m := BRACKET_CLOSE_TAG_RE.match(tok)) is not None
             }
-            orig_nb = filter_bracket_labels(orig_nb, closing_tags)
-            zh_nb = filter_bracket_labels(zh_nb, closing_tags)
+            orig_nb = filter_bracket_labels(orig_nb, closing_tags, protect_bracket_re=protect_bracket_re)
+            zh_nb = filter_bracket_labels(zh_nb, closing_tags, protect_bracket_re=protect_bracket_re)
+        if allow_extra_paired_tags:
+            orig_nb, zh_nb = relax_extra_paired_tags(orig_nb, zh_nb, orig, zh, allow_extra_paired_tags)
         if orig_nb != zh_nb:
             errors.append(
                 {
@@ -856,6 +1426,32 @@ def check_pack(
                     "detail": f"占位符/标签计数不一致：原文 {dict(orig_nb)} vs 译文 {dict(zh_nb)}",
                 }
             )
+
+        inv_hits = INVISIBLE_CHAR_RE.findall(zh)
+        if inv_hits:
+            inv_cnt = Counter(f"U+{ord(ch):04X}" for ch in inv_hits)
+            inv_desc = "、".join(f"{k}×{v}" for k, v in sorted(inv_cnt.items()))
+            warnings.append(
+                {
+                    "code": "W_INVISIBLE_CHAR",
+                    "uid": uid,
+                    "detail": f"译文含零宽/隐形字符：{inv_desc}（易撑爆字节上限或破坏匹配）",
+                }
+            )
+
+        if context_byte_limit != "off":
+            byte_spec = parse_context_byte_limit(str(it.get("context") or ""), context_byte_limit)
+            if byte_spec is not None:
+                byte_limit, byte_enc = byte_spec
+                actual_bytes = encoded_byte_len(zh, byte_enc)
+                if actual_bytes > byte_limit:
+                    errors.append(
+                        {
+                            "code": "E_BYTE_LIMIT_EXCEEDED",
+                            "uid": uid,
+                            "detail": f"超出 context 字节上限（{byte_enc}）：{actual_bytes}/{byte_limit} 字节",
+                        }
+                    )
 
         orig_raw_br = sum(n for tok, n in orig_marks.items() if tok.lower() in RAW_BR_TOKENS)
         zh_raw_br = sum(n for tok, n in zh_marks.items() if tok.lower() in RAW_BR_TOKENS)
@@ -1190,6 +1786,9 @@ def build_baseline_comparison(
     ignore_cjk_space: bool = False,
     no_zero_cjk_check: bool = False,
     ignore_bracket_labels: bool = False,
+    protect_bracket_re: re.Pattern[str] | None = DEFAULT_PROTECT_BRACKET_RE,
+    allow_extra_paired_tags: frozenset[str] = frozenset(),
+    context_byte_limit: str = "off",
 ) -> dict[str, Any]:
     """用完全相同的 QA 参数评测各包内置原译（existing_translation），与试校结果做同口径对照。"""
     base_reports: list[dict[str, Any]] = []
@@ -1217,6 +1816,9 @@ def build_baseline_comparison(
             ignore_cjk_space=ignore_cjk_space,
             no_zero_cjk_check=no_zero_cjk_check,
             ignore_bracket_labels=ignore_bracket_labels,
+            protect_bracket_re=protect_bracket_re,
+            allow_extra_paired_tags=allow_extra_paired_tags,
+            context_byte_limit=context_byte_limit,
         )
         base_reports.append(base_rep)
 
@@ -1311,7 +1913,9 @@ def render_diff_markdown(
         "",
         f"> 检验参数（原译与试校稿完全一致）：`strict_newline={options['strict_newline']}`、`check_context_terms={options['check_context_terms']}`、"
         f"`ignore_cjk_space={options.get('ignore_cjk_space', False)}`、`no_zero_cjk_check={options.get('no_zero_cjk_check', False)}`、"
-        f"`ignore_bracket_labels={options.get('ignore_bracket_labels', False)}`",
+        f"`ignore_bracket_labels={options.get('ignore_bracket_labels', False)}`、"
+        f"`context_byte_limit={options.get('context_byte_limit', 'off')}`、"
+        f"`allow_extra_paired_tags={options.get('allow_extra_paired_tags', [])}`",
         "",
         "## 1. 同口径 QA 总览",
         "",
@@ -1403,13 +2007,26 @@ def main() -> int:
     source.add_argument("--trans-dir", type=Path, help="译文 JSON 目录（命名为 pack_001_out.json 或 pack_001.json）")
     source.add_argument("--audit-dir", type=Path, help="校验 pack_*_audit.json，在同目录写出二审汇总和报告")
     parser.add_argument("--export-patch", type=Path, default=None, help="仅配合 --audit-dir：导出可直接喂给 render_script.py apply --patch 的候选补丁 JSON（并自动分流同目录 *_pending.json 待人裁清单）")
-    parser.add_argument("--patch-severity", choices=("all", "must_fix"), default="all", help="仅配合 --export-patch：导出范围（all=必改+润色，must_fix=仅必改；默认 all）")
+    parser.add_argument(
+        "--patch-severity",
+        choices=("all", "must_fix", "must_fix_and_consistency"),
+        default="all",
+        help="仅配合 --export-patch：导出范围（all=必改+术语一致+润色，must_fix_and_consistency=必改+术语一致，must_fix=仅必改；默认 all）",
+    )
+    parser.add_argument("--split-by-file", action="store_true", help="仅配合 --audit-dir：按文件拆分为 cards/*.md 精简审阅卡片，audit_report.md 输出总览索引")
+    parser.add_argument("--export-csv", type=Path, default=None, help="仅配合 --audit-dir：导出 Windows Excel 友好的 UTF-8 BOM（utf-8-sig）审阅 CSV")
+    parser.add_argument("--split-punctuation-csv", action="store_true", help="仅配合 --export-csv：将 category=punctuation 项分流至同目录 *_punctuation.csv（UTF-8 BOM）")
+    parser.add_argument("--pz-project-id", type=int, default=None, help="仅配合 --audit-dir：传入 ParaTranz 项目 ID 后，定位列 Key 优先并附直达链接，CSV 追加 PZ直达链接列")
+    parser.add_argument("--strict-audit-suggestions", action="store_true", help="仅配合 --audit-dir：存在硬异常审校建议（空改/破坏标记/换行差/超字节上限/零宽字符）时返回退出码 2 硬拦截")
     parser.add_argument("--report", type=Path, help="译文 QA 汇总报告 JSON 输出路径（--trans-dir 必填）")
     parser.add_argument("--strict-newline", action="store_true", help="将换行符与 <br> 差异也升级为硬错误 FAIL（做原译 vs 试校对比时务必两端保持同口径）")
     parser.add_argument("--check-context-terms", action="store_true", help="连同 B 档语境参考术语一并做告警检查（默认仅查 A 档硬术语，避免叙事假阳性）")
     parser.add_argument("--ignore-cjk-space", action="store_true", help="不提示汉字之间的半角空格")
     parser.add_argument("--no-zero-cjk-check", action="store_true", help="关闭不含汉字译文的 W_ZERO_CJK_TRANSLATION 告警")
-    parser.add_argument("--ignore-bracket-labels", action="store_true", help="对无对应闭合 [/...] 且不含 '=' 的可译方括号文本标签（如 [Start Task]/[Locked]）不报 E_MARK_MISMATCH")
+    parser.add_argument("--ignore-bracket-labels", action="store_true", help="对无对应闭合 [/...]、不含 '=' 且未命中保护正则的可译方括号文本标签（如 [Start Task]/[Locked]）不报 E_MARK_MISMATCH")
+    parser.add_argument("--protect-bracket-regex", default=None, help="覆盖默认的方括号变量保护正则（默认保护 [q:...]/[var:...] 等冒号命名空间短前缀变量；传空串可关闭）")
+    parser.add_argument("--allow-extra-paired-tags", default="", help="允许译文相对原文额外新增严格成对且未破坏嵌套的标签名（逗号分隔，如 b,i）")
+    parser.add_argument("--context-byte-limit", choices=("off", "auto", "utf8", "utf16le"), default="off", help="解析 context 中的字节上限并按指定编码校验（默认 off；auto 按 context 关键字识别 utf8/utf16le）")
     parser.add_argument("--compare-baseline", action="store_true", help="使用完全相同的 QA 参数同时评测 pack_*.json 内置原译基线，输出同口径对照与改写统计")
     parser.add_argument("--render-diff", type=Path, default=None, help="可选：自动生成同口径 Markdown 逐条对照报告（会自动启用 --compare-baseline）")
     parser.add_argument("--audit-guide", type=Path, default=None, help="可选：核验风格指南 SHA-256 与切包封签是否一致（防切包后倒灌改指南）")
@@ -1421,14 +2038,29 @@ def main() -> int:
     parser.add_argument("--export-stage", type=int, default=1, choices=(0, 1), help="导出 ParaTranz JSON 的 stage（仅允许 0 或 1，默认 1）")
     args = parser.parse_args()
 
+    allowed_paired_tags = parse_tag_list(args.allow_extra_paired_tags)
+    if args.protect_bracket_regex is None:
+        protect_bracket_re: re.Pattern[str] | None = DEFAULT_PROTECT_BRACKET_RE
+    elif args.protect_bracket_regex == "":
+        protect_bracket_re = None
+    else:
+        try:
+            protect_bracket_re = re.compile(args.protect_bracket_regex)
+        except re.error as exc:
+            parser.error(f"--protect-bracket-regex 无效正则：{exc}")
+
     if args.audit_dir is not None:
         if (args.export_pz or args.report or args.render_diff or args.compare_baseline
                 or args.audit_guide or args.strict_guide or args.samples_meta or args.allow_partial or args.propagate_dups
                 or args.strict_newline or args.check_context_terms or args.ignore_cjk_space
-                or args.no_zero_cjk_check or args.ignore_bracket_labels):
+                or args.no_zero_cjk_check):
             parser.error("--audit-dir 仅汇总二审结果，不支持译文 QA、对照、指南审计或导出参数")
         if not args.audit_dir.is_dir():
             parser.error("--audit-dir 须指向已有的二审结果目录")
+        if args.pz_project_id is not None and args.pz_project_id <= 0:
+            parser.error("--pz-project-id 须为正整数")
+        if args.split_punctuation_csv and args.export_csv is None:
+            parser.error("--split-punctuation-csv 需要配合 --export-csv 使用")
         try:
             index_path = args.packs_dir / "index.json"
             index = json.loads(index_path.read_text(encoding="utf-8-sig")) if index_path.exists() else {}
@@ -1437,12 +2069,30 @@ def main() -> int:
                 args.audit_dir,
                 export_patch=args.export_patch,
                 patch_severity=args.patch_severity,
+                split_by_file=args.split_by_file,
+                export_csv=args.export_csv,
+                split_punctuation_csv=args.split_punctuation_csv,
+                pz_project_id=args.pz_project_id,
+                ignore_bracket_labels=args.ignore_bracket_labels,
+                protect_bracket_re=protect_bracket_re,
+                allow_extra_paired_tags=allowed_paired_tags,
+                context_byte_limit=args.context_byte_limit,
             )
         except (OSError, ValueError, KeyError, TypeError) as exc:
             print(f"二审汇总失败：{exc}", file=sys.stderr)
             return 1
         print(audit_status(summary))
         print(f"详见 {args.audit_dir / 'audit_report.md'}")
+        if "split_files" in summary:
+            print(f"已按文件拆出 {len(summary['split_files'])} 张审阅卡片 → {args.audit_dir / 'cards'}")
+        if "exported_csv" in summary:
+            if "exported_punctuation_csv" in summary:
+                print(
+                    f"已导出分流 UTF-8 BOM CSV：主表 {summary['main_csv_count']} 条 → {summary['exported_csv']}；"
+                    f"纯标点 {summary['punctuation_csv_count']} 条 → {summary['exported_punctuation_csv']}"
+                )
+            else:
+                print(f"已导出 UTF-8 BOM CSV → {summary['exported_csv']}")
         if "exported_patch" in summary:
             ep = summary["exported_patch"]
             print(
@@ -1453,9 +2103,11 @@ def main() -> int:
                 f"待人裁/冲突分流清单：{ep['pending_count']} 条"
                 f"（其中 must_fix {ep['pending_must_fix_count']} 条）→ {ep['pending_file']}"
             )
-        return 2 if summary["errors"] else 0
-    if args.export_patch is not None:
-        parser.error("--export-patch 仅支持配合 --audit-dir 使用")
+        hard_blocked = args.strict_audit_suggestions and summary.get("suggestion_hard_anomaly_count", 0) > 0
+        return 2 if (summary["errors"] or hard_blocked) else 0
+    if (args.export_patch is not None or args.split_by_file or args.export_csv is not None
+            or args.split_punctuation_csv or args.pz_project_id is not None or args.strict_audit_suggestions):
+        parser.error("--export-patch / --split-by-file / --export-csv / --split-punctuation-csv / --pz-project-id / --strict-audit-suggestions 仅支持配合 --audit-dir 使用")
     if not args.report:
         parser.error("--trans-dir 需要同时指定 --report")
     if args.strict_guide and args.audit_guide is None:
@@ -1467,6 +2119,9 @@ def main() -> int:
         "ignore_cjk_space": args.ignore_cjk_space,
         "no_zero_cjk_check": args.no_zero_cjk_check,
         "ignore_bracket_labels": args.ignore_bracket_labels,
+        "protect_bracket_re": protect_bracket_re,
+        "allow_extra_paired_tags": allowed_paired_tags,
+        "context_byte_limit": args.context_byte_limit,
     }
 
     try:
@@ -1576,7 +2231,14 @@ def main() -> int:
             exported_files = export_paratranz_files(loaded_packs, merged_trans, args.export_pz, args.export_stage)
 
     options_dict = {
-        **qa_options,
+        "strict_newline": args.strict_newline,
+        "check_context_terms": args.check_context_terms,
+        "ignore_cjk_space": args.ignore_cjk_space,
+        "no_zero_cjk_check": args.no_zero_cjk_check,
+        "ignore_bracket_labels": args.ignore_bracket_labels,
+        "protect_bracket_regex": protect_bracket_re.pattern if protect_bracket_re is not None else "",
+        "allow_extra_paired_tags": sorted(allowed_paired_tags),
+        "context_byte_limit": args.context_byte_limit,
         "allow_partial": args.allow_partial,
         "propagate_dups": args.propagate_dups,
         "strict_guide": args.strict_guide,

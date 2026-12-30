@@ -25,7 +25,7 @@
 |---|---|---|
 | **Agent 总路由与六阶段行动卡** | [AGENTS.md](AGENTS.md) · `skills/` | 极薄入口按场景按需加载，避免把无关规则塞爆上下文；内置单项目默认与多项目升档方案 |
 | **实战引擎排雷与翻译知识库** | [knowledge/README.md](knowledge/README.md) | 沉淀 Unity、Godot 4、Ren'Py、AI 防漂移与**写审分离（写手基线 + 独立审校排雷清单）**知识卡 |
-| **通用工具底座** | [tools/INDEX.md](tools/INDEX.md) | 纯标准库 MT v1.8（全库精检/剧本核真）与构建自检；ParaTranz 安全读写（多人确认码）；字体度量/绕向校准、跨引擎试玩反馈伴侣与 L1–L3 零原版 Patch Kit |
+| **通用工具底座** | [tools/INDEX.md](tools/INDEX.md) | 纯标准库 MT v1.8（全库精检/剧本核真/外部只读审阅）与构建自检；ParaTranz 安全读写；字体体检校准、实机对照画廊、试玩伴侣与零原版 Patch Kit |
 | **单游戏绿皮参考范例** | [recipes/README.md](recipes/README.md) | Godot 4 + Ink（独立/内嵌 PCK、v100/v101 GDC）与 Ren'Py 嵌入式文案/双语镜像/字体补字范例（抄思路用，严禁裸跑） |
 | **建档、风格与交付模板 / 样例** | `templates/` · [examples/](examples/README.md) | 项目建档、**冷启动风格指南**、L1–L3 补丁发布与试玩反馈模板，及 5 分钟离线跑通的 v1.8 虚构样例 |
 
@@ -96,7 +96,7 @@ localaization/
 
 ## 本地离线自测
 
-修改脚本或提 PR 前，可在仓库根目录一键跑完全部 12 套离线单测（无需网络与密钥）：
+修改脚本或提 PR 前，可在仓库根目录一键跑完全部 13 套离线单测（无需网络与密钥）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\Run-AllTests.ps1

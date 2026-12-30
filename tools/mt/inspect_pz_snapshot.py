@@ -21,8 +21,35 @@ from pathlib import Path
 from typing import Any
 
 WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
-DEFAULT_GROUP_RE = re.compile(r"^([A-Za-z0-9]+_[A-Za-z0-9-]{4,})_")
+DEFAULT_GROUP_RE = re.compile(
+    r"^(?:([A-Za-z0-9]+_[A-Za-z0-9-]{4,})_|([^:\s]+:[^:\s]+:[^:\s]+):)|\|\|([^|\s]+)\|\|"
+)
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+CJK_SCRIPT_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]")
+FULLWIDTH_PUNCT_RE = re.compile(r"[，。；：！？、“”‘’（）【】《》]")
+TECH_FILE_EXT_RE = re.compile(
+    r"^[A-Za-z0-9_.-]+\.(?:png|jpg|jpeg|webp|gif|bmp|tga|dds|wav|ogg|mp3|flac|json|csv|tsv|xml|yaml|yml|txt|prefab|asset|mat|shader|ttf|otf)$",
+    re.IGNORECASE,
+)
+GUID_RE = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", re.IGNORECASE)
+TECH_CAMEL_OR_DIGIT_RE = re.compile(r"[a-z][A-Z]|[A-Za-z]\d|\d[A-Za-z]")
+ASCII_LETTER_RE = re.compile(r"[A-Za-z]")
+
+
+def is_suspected_tech_id(text: str) -> bool:
+    """识别明显属于非翻译内部技术 ID/资源路径/纯数字串的照搬内容，避免虚高“照搬英文”。"""
+    s = (text or "").strip()
+    if not s or any(ch.isspace() for ch in s):
+        return False
+    if not ASCII_LETTER_RE.search(s):
+        return True
+    if any(sep in s for sep in ("_", "/", "\\", "::", "||")):
+        return True
+    if TECH_FILE_EXT_RE.fullmatch(s) or GUID_RE.fullmatch(s):
+        return True
+    if TECH_CAMEL_OR_DIGIT_RE.search(s):
+        return True
+    return False
 
 
 def natural_sort_key(path: Path) -> list[Any]:
@@ -156,8 +183,14 @@ def stage_health_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
     words = 0
     empty = 0
     same_as_orig = 0
+    same_as_orig_text = 0
+    same_as_orig_tech_id = 0
     orig_has_nl = 0
     lost_all_nl = 0
+    orig_has_escaped_nl = 0
+    lost_all_escaped_nl = 0
+    real_nl_leak = 0
+    mixed_nl = 0
     straight_quote_zh = 0
 
     for r in rows:
@@ -168,10 +201,26 @@ def stage_health_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
             empty += 1
         elif trans.strip() == orig.strip():
             same_as_orig += 1
-        if "\n" in orig:
+            if is_suspected_tech_id(orig):
+                same_as_orig_tech_id += 1
+            else:
+                same_as_orig_text += 1
+        has_raw_orig = "\n" in orig
+        has_esc_orig = "\\n" in orig
+        has_raw_tr = "\n" in trans
+        has_esc_tr = "\\n" in trans
+        if has_raw_orig:
             orig_has_nl += 1
-            if trans.strip() and "\n" not in trans:
+            if trans.strip() and not has_raw_tr:
                 lost_all_nl += 1
+        if has_esc_orig:
+            orig_has_escaped_nl += 1
+            if trans.strip() and not has_esc_tr:
+                lost_all_escaped_nl += 1
+        if trans.strip() and not has_raw_orig and has_raw_tr:
+            real_nl_leak += 1
+        if (has_raw_orig and has_esc_orig) or (has_raw_tr and has_esc_tr):
+            mixed_nl += 1
         if CJK_RE.search(trans) and '"' in trans:
             straight_quote_zh += 1
 
@@ -180,9 +229,79 @@ def stage_health_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "words": words,
         "empty": empty,
         "same_as_orig": same_as_orig,
+        "same_as_orig_text": same_as_orig_text,
+        "same_as_orig_tech_id": same_as_orig_tech_id,
         "orig_has_nl": orig_has_nl,
         "lost_all_nl": lost_all_nl,
+        "orig_has_escaped_nl": orig_has_escaped_nl,
+        "lost_all_escaped_nl": lost_all_escaped_nl,
+        "real_nl_leak": real_nl_leak,
+        "mixed_nl": mixed_nl,
         "straight_quote_zh": straight_quote_zh,
+    }
+
+
+def _term_variants(term_row: dict[str, Any]) -> list[str]:
+    vals: list[str] = []
+    main_term = str(term_row.get("term") or "").strip()
+    if main_term:
+        vals.append(main_term)
+    raw_vars = term_row.get("variants") or term_row.get("aliases") or []
+    if isinstance(raw_vars, str):
+        raw_vars = [x.strip() for x in raw_vars.split(",") if x.strip()]
+    if isinstance(raw_vars, list):
+        for v in raw_vars:
+            sv = str(v).strip()
+            if sv:
+                vals.append(sv)
+    return list(dict.fromkeys(vals))
+
+
+def check_terms_health(term_rows: list[dict[str, Any]], string_rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """术语表自检：英文 term/变体混入中文全角标点，以及全库原文零命中术语。"""
+    fullwidth_hits: list[dict[str, Any]] = []
+    zero_hits: list[dict[str, Any]] = []
+    orig_blob = "\n".join(str(r.get("original") or "") for r in string_rows)
+    orig_blob_lower = orig_blob.lower()
+
+    for tr in term_rows:
+        term = str(tr.get("term") or "").strip()
+        translation = str(tr.get("translation") or "").strip()
+        if not term:
+            continue
+        variants = _term_variants(tr)
+        bad_punct: list[str] = []
+        for v in variants:
+            if ASCII_LETTER_RE.search(v) and not CJK_SCRIPT_RE.search(v):
+                bad_punct.extend(FULLWIDTH_PUNCT_RE.findall(v))
+        if bad_punct:
+            fullwidth_hits.append({
+                "term": term,
+                "translation": translation,
+                "punct": list(dict.fromkeys(bad_punct)),
+            })
+        matched = False
+        for v in variants:
+            v_low = v.lower()
+            if v_low not in orig_blob_lower:
+                continue
+            if re.fullmatch(r"[A-Za-z0-9' -]+", v):
+                pat = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(v_low)}(?![A-Za-z0-9_])")
+                if pat.search(orig_blob_lower):
+                    matched = True
+                    break
+            else:
+                matched = True
+                break
+        if not matched:
+            zero_hits.append({"term": term, "translation": translation})
+
+    return {
+        "total_terms": len(term_rows),
+        "fullwidth_punct_count": len(fullwidth_hits),
+        "fullwidth_punct_terms": fullwidth_hits,
+        "zero_hit_count": len(zero_hits),
+        "zero_hit_terms": zero_hits,
     }
 
 
@@ -205,7 +324,7 @@ def find_candidate_groups(
         m = group_re.search(key)
         if not m:
             continue
-        gid = m.group(1) if m.lastindex else m.group(0)
+        gid = next((g for g in m.groups() if g), m.group(0)) if m.lastindex else m.group(0)
         groups[(fname, gid)].append(r)
 
     cands: list[dict[str, Any]] = []
@@ -233,14 +352,25 @@ def find_candidate_groups(
     return cands[:limit]
 
 
+def _ensure_utf8_stdio() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        reconf = getattr(stream, "reconfigure", None)
+        if callable(reconf):
+            try:
+                reconf(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    _ensure_utf8_stdio()
     parser = argparse.ArgumentParser(description="只读盘点 ParaTranz 本地快照：文件×阶段健康度与完整事件试校候选。")
     parser.add_argument("--strings", required=True, nargs="+", help="一个或多个 ParaTranz 词条 JSON（支持 s*.json 通配符或目录）")
     parser.add_argument("--files", type=Path, default=None, help="可选：ParaTranz files.json")
     parser.add_argument("--terms", nargs="*", default=[], help="可选：一个或多个 ParaTranz 术语分页 JSON")
     parser.add_argument("--target-stages", default="1", help="候选完整事件的目标 stage（逗号分隔，默认 1）")
     parser.add_argument("--file-filter", default="", help="可选：限定候选事件所属文件（子串/正则）")
-    parser.add_argument("--group-key-regex", default="", help="可选：自定义分组正则（默认 ^([A-Za-z0-9]+_[A-Za-z0-9-]{4,})_）")
+    parser.add_argument("--group-key-regex", default="", help="可选：自定义分组正则（默认支持 prefix_id_、三段冒号与 ||<id>||）")
     parser.add_argument("--min-group-items", type=int, default=8, help="候选完整事件最小条数（默认 8）")
     parser.add_argument("--max-group-items", type=int, default=35, help="候选完整事件最大条数（默认 35）")
     parser.add_argument("--top-groups", type=int, default=15, help="最多列出多少个候选完整事件（默认 15）")
@@ -252,6 +382,8 @@ def main() -> int:
     file_map = build_file_map(args.files)
 
     term_count = 0
+    unique_term_rows: list[dict[str, Any]] = []
+    term_health: dict[str, Any] | None = None
     if args.terms:
         tpaths = expand_input_paths(args.terms, skip_meta_in_dir=False)
         seen_t: set[tuple[str, str]] = set()
@@ -260,7 +392,9 @@ def main() -> int:
                 k = (str(tr.get("term") or "").strip(), str(tr.get("translation") or "").strip())
                 if k[0] and k[1] and k not in seen_t:
                     seen_t.add(k)
-        term_count = len(seen_t)
+                    unique_term_rows.append(tr)
+        term_count = len(unique_term_rows)
+        term_health = check_terms_health(unique_term_rows, rows)
 
     by_stage: dict[int, list[dict[str, Any]]] = defaultdict(list)
     by_file_stage: dict[str, dict[int, list[dict[str, Any]]]] = defaultdict(lambda: defaultdict(list))
@@ -299,6 +433,8 @@ def main() -> int:
         "files": file_summary,
         "candidate_groups": candidates,
     }
+    if term_health is not None:
+        summary["term_health"] = term_health
 
     if args.json_out:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
@@ -308,10 +444,28 @@ def main() -> int:
     print("\n[全局阶段健康度]")
     for st_s, st_info in global_stage_health.items():
         nl_note = f"{st_info['lost_all_nl']}/{st_info['orig_has_nl']}" if st_info["orig_has_nl"] else "0/0"
+        same_note = str(st_info["same_as_orig"])
+        if st_info["same_as_orig_tech_id"]:
+            same_note += f"(正文={st_info['same_as_orig_text']}, 疑似ID={st_info['same_as_orig_tech_id']})"
+        extra_nl = ""
+        if st_info["orig_has_escaped_nl"] or st_info["real_nl_leak"] or st_info["mixed_nl"]:
+            extra_nl = (
+                f" 转义\\n全丢={st_info['lost_all_escaped_nl']}/{st_info['orig_has_escaped_nl']}"
+                f" 真实回车泄漏={st_info['real_nl_leak']} 换行混用={st_info['mixed_nl']}"
+            )
         print(
             f"  stage={st_s}: {st_info['count']:>6} 条 ({st_info['words']:>7} 词) | "
-            f"空译={st_info['empty']} 照搬英文={st_info['same_as_orig']} 换行全丢={nl_note} 中文含直引号={st_info['straight_quote_zh']}"
+            f"空译={st_info['empty']} 照搬英文={same_note} 换行全丢={nl_note}{extra_nl} 中文含直引号={st_info['straight_quote_zh']}"
         )
+
+    if term_health is not None and (term_health["fullwidth_punct_count"] or term_health["zero_hit_count"]):
+        print("\n[术语表自检]")
+        if term_health["fullwidth_punct_count"]:
+            sample = "、".join(f"{x['term']}({''.join(x['punct'])})" for x in term_health["fullwidth_punct_terms"][:10])
+            print(f"  英文术语含中文全角标点：{term_health['fullwidth_punct_count']} 条（示例：{sample}）")
+        if term_health["zero_hit_count"]:
+            sample = "、".join(x["term"] for x in term_health["zero_hit_terms"][:10])
+            print(f"  全库零命中术语：{term_health['zero_hit_count']} 条（示例：{sample}）")
 
     print("\n[按文件阶段分布]")
     for fn, st_map in file_summary.items():

@@ -271,6 +271,7 @@
     return { translations: obj, discovered_terms: null };
   }
 
+  const auditSeverities = new Set(['must_fix', 'consistency', 'polish']);
   const auditCategories = new Set(['mistranslation', 'omission', 'term', 'tone', 'punctuation', 'format', 'truncation']);
   const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -306,7 +307,7 @@
         return;
       }
       const invalid = [];
-      if (severity !== 'must_fix' && severity !== 'polish') invalid.push('severity');
+      if (!auditSeverities.has(severity)) invalid.push('severity');
       if (!auditCategories.has(category)) invalid.push('category');
       if (typeof issue !== 'string' || !issue.trim()) invalid.push('issue');
       if (typeof suggestion !== 'string') invalid.push('suggestion');
@@ -573,10 +574,15 @@
     }));
     entry.payload = { pack_id: entry.pack.pack_id, checked_count, findings: cleanFindings };
     let mustFix = 0;
+    let consistency = 0;
+    let polish = 0;
     for (const finding of cleanFindings) {
       if (finding.severity === 'must_fix') mustFix++;
+      else if (finding.severity === 'consistency') consistency++;
+      else if (finding.severity === 'polish') polish++;
     }
-    $('qaSummary').textContent = `二审格式 PASS · 已检查 ${checked_count} 条 · 必改（must_fix）${mustFix} 条 · 可选润色（polish）${cleanFindings.length - mustFix} 条`;
+    const consPart = consistency > 0 ? ` · 术语与前后一致（consistency）${consistency} 条` : '';
+    $('qaSummary').textContent = `二审格式 PASS · 已检查 ${checked_count} 条 · 必改（must_fix）${mustFix} 条${consPart} · 可选润色（polish）${polish} 条`;
     $('qaIssues').innerHTML = '<div class="issue ok">二审 JSON 格式校验通过。下载的是建议，未修改译文。</div>';
     if (checked_count >= 50 && !cleanFindings.length) {
       $('qaIssues').innerHTML += '<div class="issue warn">本包零发现，请抽查原文和现译后再决定是否放行。</div>';

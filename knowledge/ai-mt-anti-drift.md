@@ -62,14 +62,14 @@
 
 - **适用条件**：比较原译和试校稿，或确定能否扩大用量、导入平台。
 - **已知死路**：只对其中一边开严格换行；把改写条数当成人工必改数；只看进程退出码就导出。
-- **造轮子做法**：试点包与全量包输出目录物理分离。试校同次运行 `qa_check.py --strict-newline --compare-baseline --audit-guide guide.md --samples-meta samples.meta.json --render-diff diff.md`，补齐包目录、译文目录和报告路径（初译无基线时不跑对比）。独立二审另开干净上下文并改读[审校排雷清单](translation-audit-checklist.md)，优先直接给可替换整句（拿不准留空标待人裁）；大批（≥50 条）报 0 问题视为异常信号须人工抽查防敷衍。
+- **造轮子做法**：试点包与全量包目录物理分离。试校同次运行 `qa_check.py --strict-newline --compare-baseline --audit-guide guide.md --samples-meta samples.meta.json --render-diff diff.md`（初译不跑对比）；`run_mt_api.py` 与 `qa_check.py --audit-dir` 支持透传 `--ignore-bracket-labels`（默认保护 `[q:...]`/`[var:...]` 冒号变量，可配 `--protect-bracket-regex`）、`--allow-extra-paired-tags` 与 `--context-byte-limit`。独立二审另开干净上下文改读[审校清单](translation-audit-checklist.md)，`severity` 支持 `must_fix` / 可选 `consistency` / `polish`，优先直接给可替换整句（拿不准留空标待人裁）；汇总自动标出建议硬异常（可选 `--strict-audit-suggestions` 退码 2 阻断），大批（≥50 条）零发现须抽查防敷衍。
 - **通关断言**：包齐、新稿零硬错、指南审计通过、警告均有处理结论。新项目/大语料须过**扩量闸**（人工完整目视 50–100 条试点对照并放行后才准切全量包）；50–100 条盲审中，实词或句意必改率目标 ≤10%，上限 20%；超限先归类、修订、换题复测。获准导出后还须独立核对导入结构或引擎显示。
 
 ## 10. 全库精检与纯中文剧本顺读闭环（v1.8）
 
 - **适用条件**：全量译文已过 `qa_check.py` 硬门禁，需低成本全库精检隐性缺陷与无英文干扰的纯中文剧本顺读精修。
 - **已知死路**：靠扩抽检覆盖万行语料；**纯中文盲读候选严禁不经双语/原生语（及必要代码契约）核真直接回写**——典型误伤含引擎路由前缀、跨非连续 ID 相邻脑补、分级体系术语撞车、抹平方言/刻意变体与破脚本契约；非英语原生作品单靠纯中文盲读易漏原语偏差，须原语主动介入。
-- **造轮子做法**：先跑 `style_lint.py`（剥 `<i>` 舞台旁白后再检角色禁词/敬称，覆盖译腔、错字异体、跨片专名漂移且带 Pass C 降噪与最长 span 去重，可选 `--worldview non-cn`）；配合 `qa_check.py` 查 `W_IME_PINYIN_LEAK`、`W_NUM_WORD_DROPPED`、`W_NON_LATIN_RESIDUAL`、`W_ZERO_CJK_TRANSLATION`、孤立 `\r` 容忍与 `--ignore-bracket-labels`。再按章跑 `render_script.py export`（v2 `clean` 零噪音剧本、连续选项合头）产出稀疏补丁，经 `render_script.py enrich-patch` 挂多语原稿与上下文独立核真（非英语原生作品须主动传 `--extra-lang` 引入原语核查）。合稿归并裁决为单份无冲突补丁，经 `apply --patch --out <新版本目录> --render-review <复核单> --dry-run` 人眼目视确认后再落盘，**严禁对已冻结版本目录（`v1`→`v2`…）使用 `--in-place`**，合稿后对新目录重跑确定性 `qa_check.py`。
+- **造轮子做法**：先跑 `style_lint.py`（剥 `<i>` 舞台旁白查角色禁词/敬称，覆盖译腔、错字、虚词叠字 `L_FUNC_STUTTER`、异体分裂与跨片专名漂移，可选 `--worldview non-cn`）；配合 `qa_check.py` 查 `W_IME_PINYIN_LEAK`、`W_NUM_WORD_DROPPED`、`W_NON_LATIN_RESIDUAL`、`W_ZERO_CJK_TRANSLATION`、`W_INVISIBLE_CHAR`、`E_BYTE_LIMIT_EXCEEDED` 与括号变量保护。再跑 `render_script.py export`（v2 `clean`）产出稀疏补丁，经 `enrich-patch` 挂多语原稿与上下文独立核真（保留 `blind_zh` 溯源，非英语原生须传 `--extra-lang`）。合稿归并裁决为单份无冲突补丁（纯中文盲读补丁须显式标 `"bilingual_verified": true`，否则 `apply --patch` 默认退码 2 拒写），经 `apply --patch --out <新版目录> --render-review <复核单> --dry-run` 确认后再落盘，**禁对冻结目录用 `--in-place`**，合稿后重跑 `qa_check.py`。
 - **通关断言**：`style_lint.py` 实锤译腔与专名漂移清零；`render_script.py` 未改项无损往返，篡改前缀或旧值漂移 fail-closed 拦截；盲读修订全留双语/原生语核真记录与改动复核单，新版本目录 QA 复测零回归。
 
 ## 11. 超大语料（>5,000 条）多波次并行，跨文件漂移与漏审回流
