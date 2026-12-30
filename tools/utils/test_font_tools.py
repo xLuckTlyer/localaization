@@ -63,17 +63,20 @@ def _build_synthetic_ttf(
     win_descent: int | None = None,
     centered_punct: bool = False,
     license_text: str | None = "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
-    cjk_box: tuple[int, int, int, int] = (100, -80, 900, 820),
+    h_box: tuple[int, int, int, int] = (80, 0, 620, 700),
+    cjk_box: tuple[int, int, int, int] = (100, -80, 900, 770),
     include_cjk: bool = True,
 ) -> Path:
-    cmap = {ord("H"): "H", ord("x"): "x", ord("p"): "p", ord("g"): "g"}
-    glyph_order = [".notdef", "H", "x", "p", "g"]
+    cmap = {ord("H"): "H", ord("x"): "x", ord("p"): "p", ord("g"): "g", ord("0"): "zero", ord("3"): "three"}
+    glyph_order = [".notdef", "H", "x", "p", "g", "zero", "three"]
     glyphs = {
         ".notdef": _rect_ttf(50, 0, 450, 700),
-        "H": _rect_ttf(80, 0, 620, 700),
-        "x": _rect_ttf(80, 0, 520, 500),
-        "p": _rect_ttf(80, -200, 520, 500),
-        "g": _rect_ttf(80, -200, 520, 500),
+        "H": _rect_ttf(*h_box),
+        "x": _rect_ttf(80, h_box[1], 520, h_box[1] + 500),
+        "p": _rect_ttf(80, h_box[1] - 200, 520, h_box[1] + 500),
+        "g": _rect_ttf(80, h_box[1] - 200, 520, h_box[1] + 500),
+        "zero": _rect_ttf(80, h_box[1], 560, h_box[3] - 20),
+        "three": _rect_ttf(80, h_box[1], 560, h_box[3] - 20),
     }
     metrics = {g: (700, 50) for g in glyph_order}
 
@@ -359,6 +362,99 @@ class TestFontTools(unittest.TestCase):
         with TTFont(str(fixed_ttf)) as tt:
             self.assertEqual(tt["glyf"]["uni56DE"].program.getBytecode(), b"")
             self.assertEqual(tt["glyf"]["uni4E3D"].program.getBytecode(), b"")
+
+    def test_audit_visual_center_allows_aligned_comfort_cjk_and_flags_float_or_sink(self) -> None:
+        # 基准拉丁字体：H=[0..0.70] (ctr=+0.35), digits=[0..0.68] (ctr=+0.34) -> ref_visual_center=+0.345
+        ref_ttf = _build_synthetic_ttf(self.tmp / "ref.ttf", include_cjk=False)
+        ref_info = AFM.analyze_font_bytes("Ref", ref_ttf.read_bytes(), {"source": str(ref_ttf)})
+        self.assertAlmostEqual(ref_info["latin_summary"]["ref_visual_center"], 0.345, delta=0.002)
+
+        # 1) 正常舒适字高 CJK：ymin=-0.080, ymax=+0.770 (h=0.850, ctr=+0.345) -> 与基准中线完全齐平，绝不误报“基线下沉”
+        comfort_ok = _build_synthetic_ttf(
+            self.tmp / "comfort_ok.ttf",
+            h_box=(80, 0, 620, 700),
+            cjk_box=(100, -80, 900, 770),
+        )
+        ok_info = AFM.analyze_font_bytes("ComfortOK", comfort_ok.read_bytes(), {"source": str(comfort_ok)})
+        ok_cmp = AFM.compare_against_refs(ok_info, [ref_info])["Ref"]
+        self.assertAlmostEqual(ok_info["cjk_summary"]["avg_center"], 0.345, delta=0.002)
+        self.assertEqual(ok_info["anomalies"], [])
+        self.assertFalse(any("视觉中线" in f for f in ok_cmp["flags"]))
+        self.assertAlmostEqual(ok_cmp["suggested_align_guardrail_only"]["suggested_y_shift_center_no_scale_em"], 0.0, delta=0.002)
+
+        # 2) 被机械抬平 ymin 的上浮 CJK：H.ymin=+0.060, CJK=[-0.005..+0.845] (ctr=+0.420)
+        floating = _build_synthetic_ttf(
+            self.tmp / "floating.ttf",
+            h_box=(80, 60, 620, 760),
+            cjk_box=(100, -5, 900, 845),
+        )
+        fl_info = AFM.analyze_font_bytes("Floating", floating.read_bytes(), {"source": str(floating)})
+        fl_cmp = AFM.compare_against_refs(fl_info, [ref_info])["Ref"]
+        fl_anoms = " | ".join(fl_info["anomalies"])
+        fl_flags = " | ".join(fl_cmp["flags"])
+        self.assertIn("汉字视觉中线偏高", fl_anoms)
+        self.assertIn("拉丁 H 底边偏离基线", fl_anoms)
+        self.assertIn("汉字视觉中线高于基准", fl_flags)
+        # 应给出约 -0.075 em 的下移护栏建议（而不是把 ymin 压到 0）
+        self.assertAlmostEqual(
+            fl_cmp["suggested_align_guardrail_only"]["suggested_y_shift_center_no_scale_em"],
+            -0.075,
+            delta=0.003,
+        )
+
+        # 3) 真下沉 CJK：[-0.220..+0.630] (ctr=+0.205) -> 应准确告警偏低并给正值上移建议
+        sunken = _build_synthetic_ttf(
+            self.tmp / "sunken.ttf",
+            h_box=(80, 0, 620, 700),
+            cjk_box=(100, -220, 900, 630),
+        )
+        sk_info = AFM.analyze_font_bytes("Sunken", sunken.read_bytes(), {"source": str(sunken)})
+        sk_cmp = AFM.compare_against_refs(sk_info, [ref_info])["Ref"]
+        self.assertIn("汉字视觉中线偏低", " | ".join(sk_info["anomalies"]))
+        self.assertIn("汉字视觉中线低于基准", " | ".join(sk_cmp["flags"]))
+        self.assertGreater(sk_cmp["suggested_align_guardrail_only"]["suggested_y_shift_center_no_scale_em"], 0.10)
+
+    def test_load_font_spec_preserves_hash_in_directory_path(self) -> None:
+        hash_dir = self.tmp / "c#_fonts"
+        hash_dir.mkdir(parents=True, exist_ok=True)
+        font_path = _build_synthetic_ttf(hash_dir / "sample.ttf", include_cjk=True)
+        lbl, blob, meta = AFM.load_font_spec(f"HashDir={font_path}")
+        self.assertEqual(lbl, "HashDir")
+        self.assertEqual(meta["ttc_index"], 0)
+        self.assertGreater(len(blob), 100)
+
+    def test_render_strip_expands_canvas_and_handles_blank_guo(self) -> None:
+        from PIL import Image
+
+        ref_ttf = _build_synthetic_ttf(self.tmp / "ref.ttf", include_cjk=False)
+        cand_ttf = _build_synthetic_ttf(self.tmp / "cand.ttf", include_cjk=True)
+
+        # Build a font where '国' is mapped to an empty glyph (pen.bounds is None) while '永'/'中' have ink bounds
+        blank_guo_ttf = self.tmp / "blank_guo.ttf"
+        with TTFont(str(cand_ttf)) as tt:
+            tt["glyf"]["uni56FD"] = TTGlyphPen(None).glyph()
+            tt.save(str(blank_guo_ttf))
+
+        out_png = self.tmp / "strip_wide.png"
+        out_md = self.tmp / "strip_wide.md"
+        long_sample = "Hpxg +3 国永一中国永一中国永一中国永一中国永一中国永一中 100/100"
+        with contextlib.redirect_stdout(io.StringIO()):
+            rc = AFM.main([
+                "--ref", f"Ref={ref_ttf}",
+                "--cand", f"Cand={cand_ttf}",
+                "--cand", f"BlankGuo={blank_guo_ttf}",
+                "--out-md", str(out_md),
+                "--render-strip", str(out_png),
+                "--sample-text", long_sample,
+            ])
+        self.assertEqual(rc, 0)
+        self.assertTrue(out_png.is_file())
+        with Image.open(out_png) as im:
+            self.assertGreater(im.width, 1600)
+        md_text = out_md.read_text(encoding="utf-8")
+        self.assertIn("CJK (`国`外框/高｜均中线)", md_text)
+        self.assertIn("BlankGuo", md_text)
+        self.assertIn("avg -0.080~+0.770 / 0.850 ｜ +0.345", md_text)
 
 
 if __name__ == "__main__":

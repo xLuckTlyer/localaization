@@ -12,9 +12,9 @@
 输出维度（均按 `unitsPerEm` 归一化）：
   1. 三套垂直度量表：`hhea`（含 `lineGap`）、`OS/2 sTypo*`、`OS/2 usWin*` 与 `USE_TYPO_METRICS` 标志，
      自动告警异常制字（如 `sTypoDescender > 0`）或相对基准字体的行高膨胀（默认超 ±6% 告警）；
-  2. 真实笔画 ink bbox（`BoundsPen`）：拉丁 `H/x/p/g`、汉字 `国/永/一/中` 与中文标点 `，。！？、`，
-     计算 CJK 相对拉丁 `H` 的字面高度比与基线下沉幅度，并自动检出疑似港台居中标点
-     （`，。、` 若 `xmin > 0.25` 或 `ymin > 0.15` 告警）；
+  2. 真实笔画 ink bbox（`BoundsPen`）：拉丁 `H/x/p/g` 与数字 `0/1/3/8`、汉字 `国/永/一/中` 与中文标点 `，。！？、`，
+     计算 CJK 相对拉丁 `H` 的字面高度比与**视觉中线**（`(ymin+ymax)/2`）相对基准 `H`/数字中线的垂直偏移（取代机械压平 `ymin` 的误导判据），
+     并自动检出疑似港台居中标点（`，。、` 若 `xmin > 0.25` 或 `ymin > 0.15` 告警）与拉丁 `H` 基线漂移；
   3. 覆盖与合规信息：CJK 码点数、GB2312 6,763 缺失数、可选目标语料码点缺失数、`fvar` 可变轴检查、
      TTF 轮廓绕向反转自检、Godot `FontFile` 的 `msdf` 标记、`name` 表字体族/版权/许可摘录与只读 `license_hint` 提示；
   4. 可选输出 `--render-strip <png>` 离线标尺对照图（叠画基线、参考 `H` 高线与 `hhea` 行高框；**仅供开发者内部初筛度量与硬伤，严禁直接作为面向用户的字体选型演示**）。
@@ -55,14 +55,19 @@ if str(SCRIPT_DIR) not in sys.path:
 import calibrate_font as CF  # noqa: E402
 
 SAMPLE_LATIN = ("H", "x", "p", "g")
+SAMPLE_DIGITS = ("0", "1", "3", "8")
 SAMPLE_CJK = ("国", "永", "一", "中")
 SAMPLE_PUNCT = ("，", "。", "！", "？", "、")
 CJK_PUNCT_REQUIRED = "，。！？；：“”‘’……——、《》【】（）·"
 CENTERED_PUNCT_TARGETS = ("，", "。", "、")
 CENTERED_PUNCT_XMIN_MAX = 0.25
 CENTERED_PUNCT_YMIN_MAX = 0.15
+CJK_VISUAL_CENTER_MIN = 0.275
+CJK_VISUAL_CENTER_MAX = 0.405
+CJK_VS_REF_CENTER_MAX_DIFF = 0.045
+LATIN_H_YMIN_MAX_ABS = 0.035
 
-DEFAULT_SAMPLE_TEXT = "Hpxg Abc-def 中文混排「国永一中」，“字体标尺”！"
+DEFAULT_SAMPLE_TEXT = "Hpxg +3 中文 (+1) 100/100「国永一中」，“标尺”"
 
 _GB2312_CACHE: set[int] | None = None
 
@@ -114,7 +119,7 @@ def _parse_fontdata_bytes(raw: bytes) -> tuple[bytes, dict[str, Any]]:
 
 
 def _read_pck_entry(pck_path: str, entry_path: str) -> bytes:
-    """复用共享 `godot/pck_tool.py` 只读读取独立 PCK v2/v3/v4 或 PE 内嵌 PCK v3/v4 条目。"""
+    """复用 `pck_tool.py` 只读读取独立 PCK v2/v3/v4 或 PE 内嵌 PCK v3/v4 条目。"""
     _ensure_godot_tools_on_path()
     import pck_tool as PT  # noqa: E402
 
@@ -165,8 +170,9 @@ def load_font_spec(spec: str) -> tuple[str, bytes, dict[str, Any]]:
 
     ttc_index = 0
     if "#" in body and "::" not in body.split("#", 1)[1]:
-        body, idx_str = body.rsplit("#", 1)
+        cand_body, idx_str = body.rsplit("#", 1)
         if idx_str.isdigit():
+            body = cand_body
             ttc_index = int(idx_str)
 
     meta: dict[str, Any] = {"source": body, "ttc_index": ttc_index, "msdf": None}
@@ -220,6 +226,7 @@ def _glyph_ink_metrics(tt: TTFont, upm: int, ch: str) -> dict[str, Any] | None:
             "ymax": None,
             "width": 0.0,
             "height": 0.0,
+            "visual_center": None,
         }
     xmin, ymin, xmax, ymax = pen.bounds
     return {
@@ -232,6 +239,7 @@ def _glyph_ink_metrics(tt: TTFont, upm: int, ch: str) -> dict[str, Any] | None:
         "ymax": round(ymax / upm, 4),
         "width": round((xmax - xmin) / upm, 4),
         "height": round((ymax - ymin) / upm, 4),
+        "visual_center": round((ymin + ymax) / (2.0 * upm), 4),
     }
 
 
@@ -354,8 +362,34 @@ def analyze_font_bytes(
             anomalies.append("含 fvar 可变字体轴表（引擎内建议先静态实例化）")
 
         glyphs: dict[str, Any] = {}
-        for ch in SAMPLE_LATIN + SAMPLE_CJK + SAMPLE_PUNCT:
+        for ch in SAMPLE_LATIN + SAMPLE_DIGITS + SAMPLE_CJK + SAMPLE_PUNCT:
             glyphs[ch] = _glyph_ink_metrics(tt, upm, ch)
+
+        h_glyph = glyphs.get("H")
+        h_center = h_glyph["visual_center"] if h_glyph and h_glyph.get("visual_center") is not None else None
+        digit_centers = [
+            glyphs[d]["visual_center"]
+            for d in SAMPLE_DIGITS
+            if glyphs.get(d) and glyphs[d].get("visual_center") is not None
+        ]
+        digit_center = round(sum(digit_centers) / len(digit_centers), 4) if digit_centers else None
+        if h_center is not None and digit_center is not None:
+            ref_visual_center = round((h_center + digit_center) / 2.0, 4)
+        else:
+            ref_visual_center = h_center if h_center is not None else digit_center
+        latin_summary = {
+            "H_ymin": h_glyph["ymin"] if h_glyph else None,
+            "H_ymax": h_glyph["ymax"] if h_glyph else None,
+            "H_height": h_glyph["height"] if h_glyph else None,
+            "H_center": h_center,
+            "digit_center": digit_center,
+            "ref_visual_center": ref_visual_center,
+        }
+        if h_glyph and h_glyph.get("ymin") is not None and abs(h_glyph["ymin"]) > LATIN_H_YMIN_MAX_ABS:
+            anomalies.append(
+                f"拉丁 H 底边偏离基线 {h_glyph['ymin']:+.3f} em"
+                "（若因整体 --y-shift 导致，回退模式易与原版拉丁错位，整字替换则整体上下漂移）"
+            )
 
         cjk_unified = sum(1 for cp in cmap_set if 0x4E00 <= cp <= 0x9FFF)
         cjk_ext_a = sum(1 for cp in cmap_set if 0x3400 <= cp <= 0x4DBF)
@@ -380,6 +414,11 @@ def analyze_font_bytes(
         cjk_heights = [glyphs[c]["height"] for c in ("国", "永", "中") if glyphs.get(c) and glyphs[c]["height"]]
         cjk_ymins = [glyphs[c]["ymin"] for c in ("国", "永", "中") if glyphs.get(c) and glyphs[c]["ymin"] is not None]
         cjk_ymaxs = [glyphs[c]["ymax"] for c in ("国", "永", "中") if glyphs.get(c) and glyphs[c]["ymax"] is not None]
+        cjk_centers = [
+            glyphs[c]["visual_center"]
+            for c in ("国", "永", "中")
+            if glyphs.get(c) and glyphs[c].get("visual_center") is not None
+        ]
         cjk_advs = [glyphs[c]["advance"] for c in ("国", "永", "中") if glyphs.get(c) and glyphs[c]["advance"]]
 
         cjk_summary = None
@@ -387,18 +426,33 @@ def analyze_font_bytes(
             avg_ymin = round(sum(cjk_ymins) / len(cjk_ymins), 4)
             avg_ymax = round(sum(cjk_ymaxs) / len(cjk_ymaxs), 4)
             avg_h = round(sum(cjk_heights) / len(cjk_heights), 4)
+            avg_center = (
+                round(sum(cjk_centers) / len(cjk_centers), 4)
+                if cjk_centers
+                else round((avg_ymin + avg_ymax) / 2.0, 4)
+            )
             avg_adv = round(sum(cjk_advs) / len(cjk_advs), 4)
             cjk_summary = {
                 "avg_ymin": avg_ymin,
                 "avg_ymax": avg_ymax,
                 "avg_height": avg_h,
+                "avg_center": avg_center,
                 "avg_advance": avg_adv,
                 "guo_ymin": glyphs["国"]["ymin"] if glyphs.get("国") else None,
                 "guo_ymax": glyphs["国"]["ymax"] if glyphs.get("国") else None,
                 "guo_height": glyphs["国"]["height"] if glyphs.get("国") else None,
+                "guo_center": glyphs["国"]["visual_center"] if glyphs.get("国") else None,
             }
-            if avg_ymin < -0.05:
-                anomalies.append(f"汉字底边平均下沉至 {avg_ymin:+.3f} em（中英混排易偏低）")
+            # 舒适阅读字高（~0.83–0.91 em）在视觉中线对齐拉丁 H/数字（~+0.34–0.36 em）时，
+            # 汉字底边天然落在 -0.05..-0.11 em，严禁再按 ymin < -0.05 机械报“偏低”并强抬底边。
+            if avg_center > CJK_VISUAL_CENTER_MAX:
+                anomalies.append(
+                    f"汉字视觉中线偏高 ({avg_center:+.3f} em，中英数混排易相对数字/大写字母上浮)"
+                )
+            elif avg_center < CJK_VISUAL_CENTER_MIN:
+                anomalies.append(
+                    f"汉字视觉中线偏低 ({avg_center:+.3f} em，中英数混排易下沉偏低)"
+                )
 
         centered_puncts: list[str] = []
         for pch in CENTERED_PUNCT_TARGETS:
@@ -443,6 +497,7 @@ def analyze_font_bytes(
         return {
             "label": label,
             "source": source_meta.get("source"),
+            "ttc_index": ttc_index,
             "format": fmt,
             "size_bytes": len(ttf_bytes),
             "units_per_em": upm,
@@ -460,6 +515,7 @@ def analyze_font_bytes(
             },
             "os2": os2_info,
             "glyphs": glyphs,
+            "latin_summary": latin_summary,
             "cjk_summary": cjk_summary,
             "coverage": {
                 "cjk_unified": cjk_unified,
@@ -495,8 +551,24 @@ def compare_against_refs(cand: dict[str, Any], refs: list[dict[str, Any]]) -> di
             flags.append(f"hhea 行高偏差 {span_diff_pct:+.1f}%")
 
         cjk_vs_H_pct = None
+        ref_center = None
+        cand_cjk_center = None
+        center_diff_em = None
         suggested_scale_match_H106 = None
-        suggested_y_shift_to_zero = None
+        suggested_y_shift_center_no_scale = None
+        suggested_y_shift_center_scaled = None
+        ref_lat = ref.get("latin_summary") or {}
+        ref_center = ref_lat.get("ref_visual_center")
+        if ref_center is None and ref_H and ref_H.get("visual_center") is not None:
+            ref_center = ref_H["visual_center"]
+        if ref_center is None and ref_H_h:
+            ref_center = round(ref_H_h / 2.0, 4)
+
+        if cand_cjk:
+            cand_cjk_center = cand_cjk.get("avg_center")
+            if cand_cjk_center is None and cand_cjk.get("avg_ymin") is not None and cand_cjk.get("avg_ymax") is not None:
+                cand_cjk_center = round((cand_cjk["avg_ymin"] + cand_cjk["avg_ymax"]) / 2.0, 4)
+
         if cand_cjk and ref_H_h:
             cjk_h = cand_cjk["guo_height"] or cand_cjk["avg_height"]
             cjk_vs_H_pct = round((cjk_h - ref_H_h) / ref_H_h * 100.0, 1)
@@ -507,24 +579,36 @@ def compare_against_refs(cand: dict[str, Any], refs: list[dict[str, Any]]) -> di
             # 仅作防爆护栏参考值：汉字字面相对拉丁 H +6% 作为初筛起点，最终以游戏内实景目视拍板
             target_h = ref_H_h * 1.06
             suggested_scale_match_H106 = round(min(1.0, target_h / cjk_h), 3)
-            ymin_base = cand_cjk["guo_ymin"] if cand_cjk["guo_ymin"] is not None else cand_cjk["avg_ymin"]
-            ymin_after = ymin_base * suggested_scale_match_H106
-            suggested_y_shift_to_zero = round(-0.015 - ymin_after, 4)
+
+        if cand_cjk_center is not None and ref_center is not None:
+            center_diff_em = round(cand_cjk_center - ref_center, 4)
+            if center_diff_em > CJK_VS_REF_CENTER_MAX_DIFF:
+                flags.append(f"汉字视觉中线高于基准 {center_diff_em:+.3f} em（中英数混排易上浮位移）")
+            elif center_diff_em < -CJK_VS_REF_CENTER_MAX_DIFF:
+                flags.append(f"汉字视觉中线低于基准 {center_diff_em:+.3f} em（中英数混排易下沉偏低）")
+            # 按视觉中线对齐基准（而非强把 ymin 抬到 0 附近），分别给出原字面（Comfort）与 H+6% 缩放两档建议
+            suggested_y_shift_center_no_scale = round(ref_center - cand_cjk_center, 4)
+            scale_eff = suggested_scale_match_H106 if suggested_scale_match_H106 is not None else 1.0
+            suggested_y_shift_center_scaled = round(ref_center - cand_cjk_center * scale_eff, 4)
 
         comparisons[rlabel] = {
             "ref_hhea_span": ref_span,
             "cand_hhea_span": cand_span,
             "hhea_span_diff_pct": span_diff_pct,
             "ref_H_height": ref_H_h,
+            "ref_visual_center": ref_center,
             "cand_guo_height": cand_cjk["guo_height"] if cand_cjk else None,
+            "cand_cjk_center": cand_cjk_center,
             "cjk_vs_H_pct": cjk_vs_H_pct,
+            "cjk_vs_ref_center_diff_em": center_diff_em,
             "suggested_align_guardrail_only": {
-                "note": "仅供参考防爆护栏，严禁替代真实游戏 UI 实景目视定稿",
+                "note": "按视觉中线对齐基准（非压平 ymin）；仅供参考防爆护栏，严禁替代真实游戏 UI 实景目视定稿",
                 "target_hhea_ascent": ref["hhea"]["ascent"],
                 "target_hhea_descent": ref["hhea"]["descent"],
                 "target_hhea_line_gap": 0.0,
                 "suggested_cjk_scale_for_H_plus_6pct": suggested_scale_match_H106,
-                "suggested_y_shift_em": suggested_y_shift_to_zero,
+                "suggested_y_shift_em": suggested_y_shift_center_scaled,
+                "suggested_y_shift_center_no_scale_em": suggested_y_shift_center_no_scale,
             },
             "flags": flags,
         }
@@ -581,62 +665,97 @@ def render_metric_strip(
     *,
     font_size: int = 56,
     ref_H_em: float | None = None,
+    ref_center_em: float | None = None,
     sample_text: str = DEFAULT_SAMPLE_TEXT,
 ) -> None:
-    """使用 Pillow 渲染带基线、参考 H 高线与 hhea 行高框的离线标尺对照图。"""
+    """使用 Pillow 渲染带基线、参考视觉中线、参考 H 高线与 hhea 行高框的离线标尺对照图。"""
     from PIL import Image, ImageDraw, ImageFont
 
     if ref_H_em is None:
         for _lbl, _blob, info in font_blobs:
             hg = info["glyphs"].get("H")
-            if hg and hg.get("height"):
-                ref_H_em = float(hg["height"])
+            if hg and (hg.get("ymax") is not None or hg.get("height")):
+                ref_H_em = float(hg["ymax"] if hg.get("ymax") is not None else hg["height"])
                 break
         if ref_H_em is None:
             ref_H_em = 0.70
 
+    if ref_center_em is None:
+        for _lbl, _blob, info in font_blobs:
+            rc = (info.get("latin_summary") or {}).get("ref_visual_center")
+            if rc is not None:
+                ref_center_em = float(rc)
+                break
+        if ref_center_em is None:
+            ref_center_em = ref_H_em / 2.0
+
+    loaded_fonts: list[tuple[Any | None, str | None]] = []
+    max_text_w = 0.0
+    for _label, blob, info in font_blobs:
+        ttc_idx = int(info.get("ttc_index") or 0)
+        try:
+            pf = ImageFont.truetype(io.BytesIO(blob), size=font_size, index=ttc_idx)
+            try:
+                bbox = pf.getbbox(sample_text, anchor="ls")
+                tw = float(bbox[2] - min(0, bbox[0])) if bbox else 0.0
+            except Exception:
+                tw = float(pf.getlength(sample_text))
+            max_text_w = max(max_text_w, tw)
+            loaded_fonts.append((pf, None))
+        except Exception as e:
+            loaded_fonts.append((None, str(e)))
+
     row_h = int(font_size * 2.5)
-    width = 1600
+    width = max(1600, int(395 + max_text_w + 60))
     height = 70 + row_h * len(font_blobs)
     img = Image.new("RGB", (width, height), (28, 25, 22))
     draw = ImageDraw.Draw(img)
 
     draw.text(
         (24, 20),
-        f"[INTERNAL METRIC CHECK ONLY - NOT FOR USER UI DEMO] size={font_size}px | red=baseline, green={ref_H_em:.2f}em H-line, blue=hhea box",
+        (
+            f"[INTERNAL METRIC CHECK ONLY - NOT FOR USER UI DEMO] size={font_size}px | "
+            f"red=baseline, cyan={ref_center_em:.3f}em mid, green={ref_H_em:.3f}em H-line, blue=hhea box"
+        ),
         fill=(225, 208, 180),
     )
 
-    for i, (label, blob, info) in enumerate(font_blobs):
+    for i, ((label, _blob, info), (pil_font, font_err)) in enumerate(zip(font_blobs, loaded_fonts)):
         y_top = 65 + i * row_h
         y_base = y_top + int(font_size * 1.45)
         h_asc_px = info["hhea"]["ascent"] * font_size
         h_desc_px = -info["hhea"]["descent"] * font_size
         ref_H_px = ref_H_em * font_size
+        ref_mid_px = ref_center_em * font_size
 
         bg = (38, 34, 30) if i % 2 == 0 else (32, 29, 25)
         draw.rectangle([0, y_top, width, y_top + row_h], fill=bg)
         draw.rectangle([380, y_base - h_asc_px, width - 20, y_base + h_desc_px], outline=(70, 120, 175), width=1)
         draw.line([380, y_base - ref_H_px, width - 20, y_base - ref_H_px], fill=(80, 175, 110), width=1)
+        draw.line([380, y_base - ref_mid_px, width - 20, y_base - ref_mid_px], fill=(85, 195, 225), width=1)
         draw.line([380, y_base, width - 20, y_base], fill=(210, 80, 80), width=1)
 
         span = info["hhea"]["span_total"]
-        guo_h = info["cjk_summary"]["guo_height"] if info.get("cjk_summary") else None
-        guo_y = info["cjk_summary"]["guo_ymin"] if info.get("cjk_summary") else None
+        cs = info.get("cjk_summary") or {}
+        cjk_h = cs.get("guo_height") or cs.get("avg_height")
+        avg_ctr = cs.get("avg_center")
         h_val = info["glyphs"]["H"]["height"] if info["glyphs"].get("H") else None
+        h_txt = f"{h_val:.3f}" if h_val is not None else "-"
         draw.text((20, y_top + 22), label[:34], fill=(242, 224, 195))
-        draw.text((20, y_top + 48), f"span={span:.3f}  H={h_val if h_val is not None else '-'}", fill=(180, 168, 150))
+        draw.text((20, y_top + 48), f"span={span:.3f}  H={h_txt}", fill=(180, 168, 150))
         draw.text(
             (20, y_top + 72),
-            f"国={guo_h:.3f} (ymin={guo_y:+.3f})" if guo_h is not None else "Latin only",
+            f"CJK={cjk_h:.3f}  ctr={avg_ctr:+.3f}" if (cjk_h is not None and avg_ctr is not None) else "Latin only",
             fill=(180, 168, 150),
         )
 
-        try:
-            pil_font = ImageFont.truetype(io.BytesIO(blob), size=font_size)
-            draw.text((395, y_base), sample_text, font=pil_font, fill=(240, 232, 218), anchor="ls")
-        except Exception as e:
-            draw.text((395, y_base - 24), f"[render err: {e}]", fill=(230, 110, 110))
+        if pil_font is not None:
+            try:
+                draw.text((395, y_base), sample_text, font=pil_font, fill=(240, 232, 218), anchor="ls")
+            except Exception as e:
+                draw.text((395, y_base - 24), f"[render err: {e}]", fill=(230, 110, 110))
+        else:
+            draw.text((395, y_base - 24), f"[render err: {font_err}]", fill=(230, 110, 110))
 
     out_png.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_png)
@@ -644,7 +763,7 @@ def render_metric_strip(
 
 def format_markdown_table(refs: list[dict[str, Any]], cands: list[dict[str, Any]]) -> str:
     lines = [
-        "| 角色 | 字体 | 格式 | `hhea` (asc/desc/lg → span) | `OS/2` (useTypo / typo / win) | `H` 高 | `国` (ymin~ymax / 高) | CJK数 | 语料缺字 | 许可提示 | 告警 |",
+        "| 角色 | 字体 | 格式 | `hhea` (asc/desc/lg → span) | `OS/2` (useTypo / typo / win) | `H` 高 | CJK (`国`外框/高｜均中线) | CJK数 | 语料缺字 | 许可提示 | 告警 |",
         "|---|---|---|---|---|---|---|---|---|---|---|",
     ]
     for role, group in (("基准", refs), ("候选", cands)):
@@ -652,13 +771,14 @@ def format_markdown_table(refs: list[dict[str, Any]], cands: list[dict[str, Any]
             h = it["hhea"]
             o = it["os2"]
             H_g = it["glyphs"].get("H")
-            H_str = f"{H_g['height']:.3f}" if H_g else "-"
+            H_str = f"{H_g['height']:.3f}" if H_g and H_g.get("height") is not None else "-"
             cs = it.get("cjk_summary")
-            guo_str = (
-                f"{cs['guo_ymin']:+.3f}~{cs['guo_ymax']:+.3f} / {cs['guo_height']:.3f}"
-                if cs and cs.get("guo_height") is not None
-                else "-"
-            )
+            if cs and cs.get("guo_ymin") is not None and cs.get("guo_ymax") is not None and cs.get("guo_height"):
+                guo_str = f"{cs['guo_ymin']:+.3f}~{cs['guo_ymax']:+.3f} / {cs['guo_height']:.3f} ｜ {cs['avg_center']:+.3f}"
+            elif cs and cs.get("avg_ymin") is not None and cs.get("avg_ymax") is not None and cs.get("avg_height"):
+                guo_str = f"avg {cs['avg_ymin']:+.3f}~{cs['avg_ymax']:+.3f} / {cs['avg_height']:.3f} ｜ {cs['avg_center']:+.3f}"
+            else:
+                guo_str = "-"
             os2_str = f"{o.get('use_typo_metrics')} / {o.get('typo_span', 0):.3f} / {o.get('win_span', 0):.3f}" if o else "-"
             miss = it["coverage"].get("corpus_missing_count")
             miss_str = str(miss) if miss is not None else "-"

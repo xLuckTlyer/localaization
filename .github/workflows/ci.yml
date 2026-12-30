@@ -34,7 +34,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install "fonttools>=4.50.0,<5.0.0" "Pillow>=10.0.0,<13.0.0" "zstandard>=0.22.0,<1.0.0"
 
-      - name: Run all 13 offline test suites
+      - name: Run all 14 offline test suites
         shell: pwsh
         run: |
           pwsh -NoProfile -File .\tests\Run-AllTests.ps1
