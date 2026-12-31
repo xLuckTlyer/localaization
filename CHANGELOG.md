@@ -1,8 +1,10 @@
-# 更新日志（Changelog）
+# 技术变更索引（Changelog）
 
-本文件记录「本地化来」（LocaLaization）公开仓库的主要版本与功能里程碑。
+本文件按版本号速查「本地化来」（LocaLaization）的模块与参数级改动；想用大白话快速了解近期对使用者有实际体感的变化，推荐先看 [里程碑更新日志（给人看的版本）](updates/README.md)。
 
 ## [Unreleased]
+
+> 人话导读：[字体选型、外部审阅与自动排查升级：实机同帧画廊、中线校准与 Unity 深度体检](updates/2026-12-30-font-gallery-and-unity-checks.md)
 
 - **Unity Mono IL/反射硬门禁与字体视觉中线判据修复**：新增 `tools/unity/scan_mono_il.py`、`test_unity_tools.py` 与 `README.md`（接入第 14 套离线自测 `-Suite Unity` 与 CI），提供全程序集 `ldstr`→UI 扫描核平、场景覆写交叉检查、ASCII 清洗告警、`disasm`/`callers` 及 Harmony/反射契约第 1 层硬门禁（`verify-plugin` 退码 `2`，含 `[HarmonyPatch]`/类级字段/`??` 回退链/多态与字面量零误报护栏）；`audit_font_metrics.py` 改用 CJK 相对拉丁 `H`/数字视觉中线对齐判据与拉丁 `H` 基线漂移告警，并修复 `--render-strip` 宽样本裁切/TTC 面号/`#` 路径与空「国」轮廓（`test_font_tools.py` 10/10）；同步 Unity 排雷卡与 S5 失活队列 Hook、TMP `Truncate`+CJK 避头尾及热键掩盖盲区。
 - **跨引擎字体实机对照画廊与同字族选型门禁**：新增 `tools/utils/build_font_gallery.py` 与 `test_build_font_gallery.py`（原版首位 `[0]`、等分辨率、防缩略图、`baseline_style`/`match_reason` 同源依据、`audit_font_metrics` 硬伤阻断、软告警/RFN 顶置及 `--export-mobile-md`/`--crop` 手机 1:1 特写轮播）；同步 S1/S5 同字族选型、6 项对照条件与 Unity 零抢前台后台取证边界。
@@ -10,6 +12,8 @@
 - **写审拆料、主动回查与 S1/S5 实盘升级**：落地汇总裁决主动回查、超大语料多波次术语回灌、写审拆料（`translation-craft-and-polish.md` / `translation-audit-checklist.md`）、开跑/扩量双闸与冻结目录防覆写；S1/S5 与 Unity 排雷卡补既有补丁只查结构禁搬译文、字体两段解耦、`NotoSansTC > NotoSansSC` 热修、外部 `.ttf` 重描边回退材质校准、延迟 `.cctor()`、纯 .NET SHA256 与文档目录解析；首页与 CI 统一[离线审校示例](examples/README.md)并修 pip 缓存与逗号套件参数。
 
 ## [v1.8.0] - 2026-12-27
+
+> 人话导读：[v1.8 工作流更新：写审分离、开跑双闸、试玩反馈伴侣与一键补丁套件](updates/2026-12-27-v1.8-mt-and-playtest-companion.md)
 
 ### 新增
 - **试玩反馈伴侣（M1）**：`tools/utils/playtest_companion/`（托盘常驻、`Alt+Q` 定格红框/备注、采日志增量、`issues.jsonl` 与防入库）及 `capture_window.py` DPI 裁切/黑帧检测。

@@ -113,7 +113,17 @@ class RepoHygiene(unittest.TestCase):
             with self.subTest(file=name):
                 self.assertLessEqual(len((ROOT / name).read_bytes().splitlines()), limit)
         self.assertLessEqual((ROOT / 'tools/INDEX.md').stat().st_size, 6144)
-        self.assertLessEqual(sum(p.stat().st_size for p in self.docs), 220000)
+        # Human-facing milestone posts under updates/ are append-only and never loaded into default AI context;
+        # keep them out of the core operational-doc byte cap while still capping individual post size.
+        core_docs = []
+        for p in self.docs:
+            rel_parts = p.relative_to(ROOT).parts
+            if rel_parts and rel_parts[0] == 'updates':
+                with self.subTest(update_post=p.relative_to(ROOT).as_posix()):
+                    self.assertLessEqual(p.stat().st_size, 16384)
+            else:
+                core_docs.append(p)
+        self.assertLessEqual(sum(p.stat().st_size for p in core_docs), 220000)
 
     def test_tools_index_coverage(self):
         index_path = ROOT / 'tools/INDEX.md'
